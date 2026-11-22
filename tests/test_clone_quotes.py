@@ -12,21 +12,10 @@ from tests.fakes.clone import discussion
 from tests.fakes.messages import message as real_message
 from tgcli.clone import (
     attribution,
-    legs,
     quote_fallback,
     quotes,
-    state,
     transport,
 )
-
-
-def _posts(id_map=None):
-    clone_state = state.CloneState.new(
-        account_user_id=1, source_peer_id=2, source_title="src"
-    )
-    for source_id, destination_id in (id_map or {}).items():
-        clone_state.record_mapping(source_id, destination_id)
-    return legs.posts(clone_state)
 
 
 def _msg(message_id=10, *, reply_to=None, message="body", entities=None):
@@ -36,7 +25,6 @@ def _msg(message_id=10, *, reply_to=None, message="body", entities=None):
 
 
 DISCUSSION_SOURCE = SimpleNamespace(id=4454061248, noforwards=False)
-SOURCE = SimpleNamespace(id=2, noforwards=False)
 
 
 def test_resolver_helpers_stay_out_of_the_fallback_renderer():

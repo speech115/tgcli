@@ -318,7 +318,3 @@ def test_a_duplicate_destination_cannot_be_stored_at_all():
 def test_supersede_missing_slot_is_noop():
     assert state.supersede("b" * 64) == []
     assert not state.path_for("b" * 64).exists()
-
-
-def _mode(path) -> int:
-    return stat.S_IMODE(path.stat().st_mode)

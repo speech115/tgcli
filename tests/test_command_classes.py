@@ -54,20 +54,6 @@ HANDSHAKE_COMMITS = {
     "send": ["send", "--commit", "p"],
 }
 
-CONFIG = """
-default_account = "main"
-
-[accounts.main]
-api_id = 1
-api_hash = "hash"
-session = "main"
-
-[accounts.spare]
-api_id = 2
-api_hash = "hash"
-session = "spare"
-"""
-
 
 def _leaves(parser: argparse.ArgumentParser, prefix: tuple[str, ...] = ()):
     subparsers = [
