@@ -159,12 +159,6 @@ def _silence_stdout() -> None:
     os.close(devnull)
 
 
-def _audit_before(args, account, spec: registry.Command) -> None:
-    preview_commit.audit_before(args, account)
-    if spec.audit is not None:
-        safety.append_audit(args.command, account.alias, spec.audit(args))
-
-
 def _execute(args, spec: registry.Command) -> tuple[dict, list[tuple]]:
     """Run one prepared invocation, opening only the resources it needs."""
     if spec.needs == "none":
@@ -172,10 +166,10 @@ def _execute(args, spec: registry.Command) -> tuple[dict, list[tuple]]:
     config = load_config()
     if spec.needs == "config":
         return spec.run(args, config)
-    return _execute_network(args, config, spec)
+    return _execute_network(args, config)
 
 
-def _execute_network(args, config, spec: registry.Command) -> tuple[dict, list[tuple]]:
+def _execute_network(args, config) -> tuple[dict, list[tuple]]:
     """Own account resolution, audit context, and one network invocation."""
     account = resolve_account(config, args.account)
     args.account = account.alias
@@ -183,7 +177,7 @@ def _execute_network(args, config, spec: registry.Command) -> tuple[dict, list[t
         LOGGER.debug("resolved account=%s command=%s", account.alias, args.command)
     token = safety.set_audit_role(getattr(args, "session_role", None))
     try:
-        _audit_before(args, account, spec)
+        preview_commit.audit_before(args, account)
         network = dispatch.run_network(args, account)
         data, rows = deadline.run(network, args.timeout)
         preview_commit.audit_after(args, account, data)

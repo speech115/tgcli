@@ -81,10 +81,6 @@ class Leg[S: (SourcePostId, SourceCommentId), D: (DestPostId, DestCommentId)](AB
     @abstractmethod
     def cursor(self, value: int) -> None: ...
 
-    @property
-    def clone_id(self) -> str:
-        return self.clone_state.clone_id
-
 
 @dataclass
 class PostsLeg(Leg[SourcePostId, DestPostId]):

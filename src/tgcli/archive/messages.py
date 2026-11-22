@@ -84,11 +84,9 @@ def insert_tombstone(
     conn: sqlite3.Connection,
     peer_id: int,
     message_id: int,
-    *,
-    deleted_at: str | None = None,
 ) -> bool:
     """Insert a deletion tombstone. Returns True when a new row was written."""
-    when = deleted_at or datetime.now(UTC).isoformat()
+    when = datetime.now(UTC).isoformat()
     before = conn.execute(
         "SELECT 1 FROM tombstones WHERE peer_id = ? AND message_id = ?",
         (peer_id, message_id),
