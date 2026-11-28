@@ -16,7 +16,7 @@ goes to which stream, and what each exit code means. It describes `main`.
 tg [global-flags] <command> [subcommand] [args] [options]
 ```
 
-Commands include offline local-state helpers (`store`, `clone status`)
+Commands include offline local-state helpers (`clone status`)
 that need no config or Telegram session, plus the usual
 account-scoped surface (`doctor`, reads, mutations, …).
 

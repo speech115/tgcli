@@ -3,7 +3,7 @@ import sys
 
 
 def test_importing_the_archive_store_does_not_load_telethon():
-    """Offline archive reads (`store stats`, `archive search`) need SQLite,
+    """Offline archive reads (`archive search`, `archive read`) need SQLite,
     not Telegram: `import tgcli.archive.<module>` must not drag in Telethon
     through the package's `__init__`."""
     probe = (

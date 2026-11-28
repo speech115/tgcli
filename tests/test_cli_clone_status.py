@@ -124,9 +124,6 @@ def test_status_unreadable_entry_reports_null_created_at(capsys):
     assert [key for key, value in unreadable.items() if value == ""] == []
 
 
-HOSTILE_TITLE = "Al\x1bpha\rX\x08Y\nZ\tW"
-
-
 def test_status_flags_a_clone_whose_discussion_never_linked(capsys):
     """#170: a commit that flooded on the link leaves the clone half-built."""
     half = _seed(100000001, 111, "Alpha", dest=222)

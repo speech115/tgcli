@@ -121,7 +121,6 @@ def list_scoped_sync_state(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def _sync_state_row(row: sqlite3.Row) -> dict[str, Any]:
-    keys = set(row.keys())
     return {
         "peer_id": int(row["peer_id"]),
         "oldest_id": row["oldest_id"],
@@ -130,10 +129,10 @@ def _sync_state_row(row: sqlite3.Row) -> dict[str, Any]:
         "last_sync_at": row["last_sync_at"],
         "last_error": row["last_error"],
         "more": bool(row["more"]),
-        "kind": row["kind"] if "kind" in keys else None,
-        "title": row["title"] if "title" in keys else None,
-        "username": row["username"] if "username" in keys else None,
-        "chat_ref": row["chat_ref"] if "chat_ref" in keys else None,
+        "kind": row["kind"],
+        "title": row["title"],
+        "username": row["username"],
+        "chat_ref": row["chat_ref"],
     }
 
 
@@ -213,10 +212,6 @@ def read_account_sync(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
-def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
 def write_account_sync(
     conn: sqlite3.Connection,
     *,
@@ -249,7 +244,7 @@ def write_account_sync(
             stored = gaps_mod.parse(row["gap_json"])
             for gap in gaps:
                 stored = [old for old in stored if old != gap] + [gap]
-            columns["gap_json"] = _json(stored)
+            columns["gap_json"] = gaps_mod.encode(stored)
         if touch_sync:
             columns["last_sync_at"] = now
         if pending_catchups is not None:

@@ -51,7 +51,6 @@ class Command:
     mutation_safe: open a session that never retries a request blind, for
       writes whose resend is not idempotent.
     prepare: argument checks run in preflight, after the gate.
-    audit: details of one audit row written before the network call.
     emit: `rows` follows --json/--plain, `none` prints nothing (the command
       owns stdout).
     """
@@ -64,7 +63,6 @@ class Command:
     deadline: float | None | Callable[[argparse.Namespace], float | None] = 60.0
     mutation_safe: Predicate = _never
     prepare: Hook | None = None
-    audit: Callable[[argparse.Namespace], dict] | None = None
     emit: Literal["rows", "none"] = "rows"
 
     def default_timeout(self, args: argparse.Namespace) -> float | None:

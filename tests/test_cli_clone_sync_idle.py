@@ -172,10 +172,6 @@ def test_an_uninitialized_clone_is_still_refused(config_env, monkeypatch, capsys
     assert "not initialized" in capsys.readouterr().err
 
 
-def at(monkeypatch, moment):
-    monkeypatch.setattr(state, "_now", lambda: moment)
-
-
 def test_the_wait_is_refused_even_for_a_source_named_by_title(
     config_env, monkeypatch, capsys
 ):
