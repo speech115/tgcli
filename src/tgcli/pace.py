@@ -15,6 +15,7 @@ from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from tgcli.tg_errors import FLOOD_ERRORS
 
 FLOOD_SLEEP_THRESHOLD = 30
+FLOOD_MAX_RETRIES = 2
 
 PAGE_WAIT_S = 3.0
 INTERACTIVE_PAGE_WAIT = None

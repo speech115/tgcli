@@ -10,7 +10,7 @@ from typing import IO
 
 from telethon import TelegramClient, errors as telethon_errors
 
-from tgcli import __version__, pace
+from tgcli import __version__, cooldown, pace
 from tgcli.client import Client
 from tgcli.config import Account, validate_role_name
 from tgcli.errors import ConfigError
@@ -216,7 +216,9 @@ def _make_client(
     path: Path, account: Account, *, mutation_safe: bool = False
 ) -> TelegramClient:
     extra = {"receive_updates": False, **(_NO_RESEND if mutation_safe else {})}
-    return build_client(path, account.api_id, account.api_hash, **extra)
+    tg = build_client(path, account.api_id, account.api_hash, **extra)
+    tg._cooldown_path = cooldown.cooldown_path(path.stem)
+    return tg
 
 
 _held: dict[Path, TelegramClient] = {}

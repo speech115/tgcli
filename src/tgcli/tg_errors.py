@@ -33,6 +33,11 @@ RUN_ABORTING_ERRORS = (
 NOT_REFUSALS = (*TRANSIENT_ERRORS, telethon_errors.UnauthorizedError)
 
 
+def is_premium_flood(exc: BaseException) -> bool:
+    """Whether ``exc`` is Telegram's non-Premium transfer speed flood."""
+    return isinstance(exc, telethon_errors.FloodPremiumWaitError)
+
+
 async def unless_refused(awaitable):
     """``(result, None)``, or ``(None, refusal)`` when Telegram said no.
 

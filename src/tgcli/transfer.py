@@ -15,6 +15,7 @@ from typing import Any
 from telethon import helpers, utils
 from telethon.tl import functions, types
 
+from tgcli import pace, tg_errors
 from tgcli.errors import ConfigError
 from tgcli.state_paths import ensure_parent_dir, restrict_file
 
@@ -281,11 +282,24 @@ async def download_resumable_windowed(
             if position >= size or len(data) < CHUNK_SIZE:
                 return
 
+    step_down_wait: int | None = None
     try:
         try:
             await _run_workers(worker(index) for index in range(workers))
         except _StopRequested:
             pass
+        except tg_errors.FLOOD_ERRORS as flood:
+            wait = max(int(flood.seconds), 1)
+            left = pace.remaining()
+            if (
+                workers > 1
+                and tg_errors.is_premium_flood(flood)
+                and wait <= pace.FLOOD_SLEEP_THRESHOLD
+                and (left is None or wait <= left)
+            ):
+                step_down_wait = wait
+            else:
+                raise
     except BaseException:
         with contextlib.suppress(Exception):
             record()
@@ -296,6 +310,22 @@ async def download_resumable_windowed(
         os.close(descriptor)
     with open(part, "rb+") as handle:
         _record(handle, checkpoint, prefix)
+    if step_down_wait is not None:
+        if prefix >= size:
+            if progress is not None and chunks_since_progress:
+                progress(prefix, size)
+            return prefix
+        await asyncio.sleep(step_down_wait)
+        return await download_resumable(
+            tg,
+            media,
+            part,
+            offset=prefix,
+            size=size,
+            checkpoint=checkpoint,
+            progress=progress,
+            should_stop=should_stop,
+        )
     if progress is not None and chunks_since_progress:
         progress(prefix, size)
     return prefix
@@ -327,13 +357,16 @@ async def upload_parts(
     if not is_big:
         hash_md5.update(path.read_bytes())
 
+    completed_parts: set[int] = set()
     uploaded = 0
     parts_since_progress = 0
 
-    async def worker(index: int) -> None:
+    async def worker(index: int, step: int) -> None:
         nonlocal uploaded, parts_since_progress
         with path.open("rb") as handle:
-            for part_index in range(index, part_count, parallel):
+            for part_index in range(index, part_count, step):
+                if part_index in completed_parts:
+                    continue
                 handle.seek(part_index * part_size)
                 part = handle.read(part_size)
                 if is_big:
@@ -347,6 +380,7 @@ async def upload_parts(
                 result = await tg(request)
                 if not result:
                     raise RuntimeError(f"Failed to upload file part {part_index}")
+                completed_parts.add(part_index)
                 uploaded += len(part)
                 parts_since_progress += 1
                 if (
@@ -357,7 +391,21 @@ async def upload_parts(
                     parts_since_progress = 0
 
     worker_count = min(parallel, part_count)
-    await _run_workers(worker(index) for index in range(worker_count))
+    try:
+        await _run_workers(worker(index, worker_count) for index in range(worker_count))
+    except tg_errors.FLOOD_ERRORS as flood:
+        wait = max(int(flood.seconds), 1)
+        left = pace.remaining()
+        if (
+            worker_count > 1
+            and tg_errors.is_premium_flood(flood)
+            and wait <= pace.FLOOD_SLEEP_THRESHOLD
+            and (left is None or wait <= left)
+        ):
+            await asyncio.sleep(wait)
+            await worker(0, 1)
+        else:
+            raise
     if progress is not None and parts_since_progress:
         progress(uploaded, file_size)
 

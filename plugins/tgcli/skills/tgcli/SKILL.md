@@ -39,6 +39,10 @@ command is in `tg COMMAND --help`; this page is what the help does not say.
 - For `read`, `search`, `message` and `info`, use the exact negative
   dialog id from `tg dialogs` for a group/channel. A different peer resolved
   from the cache is refused with `NOT_FOUND` (exit 4), never read.
+- For message history searches, query the local archive first
+  (`tg --json archive search ...` or GBrain — zero Telegram RPCs); reserve live
+  `tg search` for unarchived chats or recent messages, and never burst `search`
+  or `read` in tight loops.
 
 ## Commands
 
