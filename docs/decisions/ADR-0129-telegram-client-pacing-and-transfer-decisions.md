@@ -22,6 +22,11 @@ show; the code is the authority for what it does.
 
 - `Client._on_login`: Telethon's own login minus updates.GetState/GetDifference.
 - `Client._update_loop`: With pushes off, the queue still gets the updates that ride on RPC results (sends, deletes, read marks). Telethon would check them for gaps and fetch differences; nothing here reads them, so drop them.
+- `Client._call`: Enforces per-`(session, constructor_id)` long-flood cooldowns before sending, records any `FloodWait` above `FLOOD_SLEEP_THRESHOLD`, and gives `mutation_safe=True` clients up to `pace.FLOOD_MAX_RETRIES` short-flood retries (`<= FLOOD_SLEEP_THRESHOLD` and `--max-runtime`) because a FloodWait guarantees Telegram did not execute the request, while keeping `request_retries=0` so `ServerError` and `TimedOutError` still never retry blind.
+
+### `src/tgcli/cooldown.py`
+
+- `cooldown_path` / `remaining` / `record`: Stores long-flood deadlines per `(session, TL constructor_id)` under `state_dir()/cooldowns/` via `atomic.replace_text`, so repeated commands fail fast with exit 5 and `retry_after` for the flooded method only without blocking healthy RPCs or adding overhead when no cooldown file exists.
 
 ### `src/tgcli/deadline.py`
 
@@ -46,7 +51,7 @@ show; the code is the authority for what it does.
 
 - `session_path`: Defense in depth (T07): load_config already rejects an escaping stem, but an Account built directly (a future caller, a test double) must not be able to make this resolve outside sessions/ either.
 - `BUSY_WAIT_SECONDS`: How long a command waits for a session another tg process holds. Agents run in parallel; failing at once only made them retry (618 exit 3s in 30 days).
-- `_NO_RESEND`: A mutation is never retried blind: a timeout or a 500 leaves its outcome unknown. Telethon has no setting that resends after a flood only, and with no retries it would sleep the flood and raise it anyway, so a session that may write raises a flood at once. The call site that knows a send is safe to repeat resends it once through `pace.Pace.call`.
+- `_NO_RESEND`: A mutation is never retried blind: a timeout or a 500 leaves its outcome unknown. Telethon's own `request_retries` and `flood_sleep_threshold` stay `0` so Telethon never retries 500s or timeouts; `Client._call` handles short-flood retries separately because Telegram never runs a flood-rejected request.
 - `_make_client`: An authorized session never needs pushed updates (see `Client`); login keeps them, since sign-in flows may wait on one.
 - `client`: A second client would wait on the lock the holder keeps.
 
@@ -66,6 +71,7 @@ show; the code is the authority for what it does.
 - `download_resumable`: Bookkeeping must never replace the exception being unwound: a FloodWait that leaves as an OSError loses its `retry_after`, and with it the exit-5 contract (CONTRACT §4) (review finding). Losing the last few chunks is the cheaper failure — the next run re-fetches them.
 - `download_resumable_windowed`: A checkpoint inside a chunk cannot seed the stride; stay serial.
 - `download_resumable_windowed`: Bytes past the prefix are unproven; drop them so the part file and its checkpoint agree.
+- `download_resumable_windowed` / `upload_parts`: When parallel workers hit a short `FloodPremiumWaitError` (`<= FLOOD_SLEEP_THRESHOLD` and `--max-runtime`), sleep once and step down to serial transfer for the remaining bytes or parts so non-Premium accounts finish instead of failing the run.
 
 ## Consequences
 

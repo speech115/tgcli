@@ -221,3 +221,102 @@ async def test_a_failing_checkpoint_never_replaces_the_flood_it_was_recording(
         )
 
     assert caught.value.seconds == 7
+
+
+@pytest.mark.asyncio
+async def test_upload_parts_steps_down_to_serial_after_premium_flood(
+    tmp_path, monkeypatch
+):
+    real_sleep = asyncio.sleep
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(transfer.asyncio, "sleep", fake_sleep)
+    path = tmp_path / "medium.bin"
+    path.write_bytes(b"z" * (2 * 1024 * 1024))
+
+    class StepDownUploadTelegram:
+        def __init__(self):
+            self.attempts: list[int] = []
+            self.succeeded: list[int] = []
+            self._flooded = False
+            self._lock = asyncio.Lock()
+
+        async def __call__(self, request):
+            async with self._lock:
+                part = request.file_part
+                self.attempts.append(part)
+                if part == 2 and not self._flooded:
+                    self._flooded = True
+                    raise telethon_errors.FloodPremiumWaitError(request=None, capture=2)
+            await real_sleep(0)
+            async with self._lock:
+                self.succeeded.append(part)
+            return True
+
+    tg = StepDownUploadTelegram()
+    handle = await transfer.upload_parts(tg, path, parallel=4)
+
+    assert sleeps == [2]
+    assert sorted(tg.succeeded) == list(range(handle.parts))
+    assert len(tg.succeeded) == handle.parts
+
+
+@pytest.mark.asyncio
+async def test_windowed_download_steps_down_to_serial_after_premium_flood(
+    tmp_path, monkeypatch
+):
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(transfer.asyncio, "sleep", fake_sleep)
+    total_chunks = 4
+    total_size = total_chunks * transfer.CHUNK_SIZE
+    part = tmp_path / "video.part"
+
+    class StepDownDownloadTelegram:
+        def __init__(self):
+            self.calls: list[dict] = []
+            self._flooded = False
+
+        async def iter_download(
+            self, media, *, offset=0, request_size=None, stride=None
+        ):
+            self.calls.append({"offset": offset, "stride": stride})
+            pos = offset
+            step = stride or (request_size or transfer.CHUNK_SIZE)
+            while pos < total_size:
+                if (
+                    stride is not None
+                    and pos == transfer.CHUNK_SIZE
+                    and not self._flooded
+                ):
+                    self._flooded = True
+                    raise telethon_errors.FloodPremiumWaitError(request=None, capture=2)
+                chunk_idx = pos // transfer.CHUNK_SIZE
+                yield bytes([65 + chunk_idx]) * transfer.CHUNK_SIZE
+                pos += step
+
+    tg = StepDownDownloadTelegram()
+    checkpoints: list[int] = []
+    written = await transfer.download_resumable_windowed(
+        tg,
+        object(),
+        part,
+        offset=0,
+        size=total_size,
+        parallel=4,
+        checkpoint=checkpoints.append,
+    )
+
+    assert written == total_size
+    assert sleeps == [2]
+    assert any(call["stride"] is None for call in tg.calls)
+    expected = b"".join(
+        bytes([65 + idx]) * transfer.CHUNK_SIZE for idx in range(total_chunks)
+    )
+    assert part.read_bytes() == expected

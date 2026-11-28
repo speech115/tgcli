@@ -23,17 +23,82 @@ proves the session is authorized also answers the command's own `get_me()`.
 
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
 from typing import Any, cast
 
 from telethon import TelegramClient, utils
 from telethon.sessions import SQLiteSession
-from telethon.tl import types
+from telethon.tl import functions, types
 
-from tgcli.tg_errors import unless_refused
+from tgcli import cooldown, pace
+from tgcli.errors import RateLimitError
+from tgcli.tg_errors import FLOOD_ERRORS, unless_refused
 
 
 class Client(TelegramClient):
     _cached_me: types.User | None = None
+    _cooldown_path: Path | None = None
+
+    def _record_long_flood(self, cids: list[int], flood: BaseException) -> None:
+        if self._cooldown_path is None:
+            return
+        seconds = int(getattr(flood, "seconds", 0) or 0)
+        if seconds <= pace.FLOOD_SLEEP_THRESHOLD:
+            return
+        for cid in cids:
+            cooldown.record(self._cooldown_path, cid, seconds)
+
+    async def _call(self, sender, request, ordered=False, flood_sleep_threshold=None):
+        cids = cooldown.request_constructor_ids(request)
+        if self._cooldown_path is not None:
+            for cid in cids:
+                left = cooldown.remaining(self._cooldown_path, cid)
+                if left is not None:
+                    raise RateLimitError(
+                        f"method is rate limited for {left}s; no request was sent",
+                        retry_after=left,
+                    )
+        if self._request_retries != 0:
+            try:
+                return await super()._call(
+                    sender,
+                    request,
+                    ordered=ordered,
+                    flood_sleep_threshold=flood_sleep_threshold,
+                )
+            except FLOOD_ERRORS as flood:
+                self._record_long_flood(cids, flood)
+                raise
+        threshold = (
+            pace.FLOOD_SLEEP_THRESHOLD
+            if flood_sleep_threshold is None
+            else flood_sleep_threshold
+        )
+        for attempt in range(pace.FLOOD_MAX_RETRIES + 1):
+            try:
+                return await super()._call(
+                    sender,
+                    request,
+                    ordered=ordered,
+                    flood_sleep_threshold=0,
+                )
+            except FLOOD_ERRORS as flood:
+                wait = max(int(flood.seconds), 1)
+                left = pace.remaining()
+                if (
+                    attempt >= pace.FLOOD_MAX_RETRIES
+                    or wait > threshold
+                    or (left is not None and wait > left)
+                ):
+                    self._record_long_flood(cids, flood)
+                    raise
+                for cid in cids:
+                    self._flood_waited_requests.pop(cid, None)
+                self._flood_waited_requests.pop(
+                    functions.InvokeWithoutUpdatesRequest.CONSTRUCTOR_ID, None
+                )
+                await asyncio.sleep(wait)
 
     async def connect(self) -> None:
         self._cached_me = None

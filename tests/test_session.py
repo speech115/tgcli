@@ -7,9 +7,9 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
-from tgcli import session, state_paths
+from tgcli import pace, session, state_paths
 from tgcli.config import Account
-from tgcli.errors import ConfigError
+from tgcli.errors import ConfigError, RateLimitError
 
 ACCOUNT = Account(alias="t", api_id=1, api_hash="h", session="t")
 
@@ -247,18 +247,23 @@ async def test_telegram_internal_error_surfaces_as_itself_not_a_value_error(
 class FloodingSender:
     """Answers the first send with a FloodWait, every later one with a result."""
 
-    def __init__(self, seconds):
+    def __init__(self, seconds, *, premium=False, failures=1):
         self.seconds = seconds
+        self.premium = premium
+        self.failures = failures
         self.calls = 0
 
     def send(self, request, *, ordered=False):
         del ordered
         self.calls += 1
         future = asyncio.get_running_loop().create_future()
-        if self.calls == 1:
-            future.set_exception(
-                telethon_errors.FloodWaitError(request=request, capture=self.seconds)
+        if self.calls <= self.failures:
+            error_cls = (
+                telethon_errors.FloodPremiumWaitError
+                if self.premium
+                else telethon_errors.FloodWaitError
             )
+            future.set_exception(error_cls(request=request, capture=self.seconds))
         else:
             future.set_result(types.messages.AffectedMessages(pts=1, pts_count=1))
         return future
@@ -380,3 +385,112 @@ async def test_opening_a_client_writes_nothing_to_stderr(state, monkeypatch, cap
         pass
 
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("premium", [False, True], ids=["flood", "premium"])
+async def test_mutation_safe_client_sleeps_and_retries_short_floods(
+    state, monkeypatch, premium
+):
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr("telethon.client.users.asyncio.sleep", fake_sleep)
+    tg = session._make_client(state / "mut.session", ACCOUNT, mutation_safe=True)
+    sender = FloodingSender(3, premium=premium, failures=2)
+
+    result = await tg._call(sender, _read_request())
+
+    assert isinstance(result, types.messages.AffectedMessages)
+    assert sender.calls == 3
+    assert sleeps == [3, 3]
+
+
+async def test_mutation_safe_client_raises_long_flood_and_caps_retries(
+    state, monkeypatch
+):
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr("telethon.client.users.asyncio.sleep", fake_sleep)
+    tg = session._make_client(state / "mut-cap.session", ACCOUNT, mutation_safe=True)
+    sender = FloodingSender(2, failures=5)
+
+    with pytest.raises(telethon_errors.FloodWaitError):
+        await tg._call(sender, _read_request())
+
+    assert sender.calls == pace.FLOOD_MAX_RETRIES + 1
+    assert sleeps == [2] * pace.FLOOD_MAX_RETRIES
+
+
+async def test_mutation_safe_client_respects_threshold_and_max_runtime(
+    state, monkeypatch
+):
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr("telethon.client.users.asyncio.sleep", fake_sleep)
+    tg = session._make_client(state / "mut-limit.session", ACCOUNT, mutation_safe=True)
+    long_sender = FloodingSender(31)
+    with pytest.raises(telethon_errors.FloodWaitError):
+        await tg._call(long_sender, _read_request())
+    assert long_sender.calls == 1
+    assert sleeps == []
+
+    capped_tg = session._make_client(
+        state / "mut-runtime.session", ACCOUNT, mutation_safe=True
+    )
+    pace.reset(4)
+    try:
+        capped_sender = FloodingSender(5)
+        with pytest.raises(telethon_errors.FloodWaitError):
+            await capped_tg._call(capped_sender, _read_request())
+        assert capped_sender.calls == 1
+        assert sleeps == []
+    finally:
+        pace.reset()
+
+
+async def test_long_flood_records_per_method_cooldown_across_clients(
+    state, monkeypatch
+):
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr("telethon.client.users.asyncio.sleep", fake_sleep)
+    session_path = state / "sessions" / "t.session"
+    session_path.parent.mkdir(parents=True, exist_ok=True)
+
+    first = session._make_client(session_path, ACCOUNT)
+    with pytest.raises(telethon_errors.FloodWaitError):
+        await first._call(FloodingSender(120), _read_request())
+
+    second = session._make_client(session_path, ACCOUNT)
+    blocked_sender = FloodingSender(0, failures=0)
+    with pytest.raises(RateLimitError) as caught:
+        await second._call(blocked_sender, _read_request())
+    assert caught.value.details["retry_after"] > 0
+    assert blocked_sender.calls == 0
+
+    other_sender = FloodingSender(0, failures=0)
+    other_request = functions.messages.GetHistoryRequest(
+        peer=types.InputPeerEmpty(),
+        offset_id=0,
+        offset_date=None,
+        add_offset=0,
+        limit=1,
+        max_id=0,
+        min_id=0,
+        hash=0,
+    )
+    result = await second._call(other_sender, other_request)
+    assert isinstance(result, types.messages.AffectedMessages)
+    assert other_sender.calls == 1
+    assert sleeps == []
