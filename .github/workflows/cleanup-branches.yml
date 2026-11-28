@@ -1,0 +1,30 @@
+name: Cleanup closed PR branch
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  delete-branch:
+    if: >-
+      github.event.pull_request.merged == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref != github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete head branch if no other open PR uses it
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          open_count=$(gh pr list --repo "$REPO" --state open --head "$HEAD_REF" --json number --jq 'length')
+          if [ "$open_count" -eq 0 ]; then
+            encoded=$(python3 -c 'import os, urllib.parse; print(urllib.parse.quote(os.environ["HEAD_REF"], safe=""))')
+            gh api -X DELETE "repos/$REPO/git/refs/heads/$encoded" || true
+          fi
