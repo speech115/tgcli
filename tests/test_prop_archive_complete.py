@@ -14,14 +14,6 @@ first sync that skipped chats backfilled before it (#530), a catch-up that
 stopped a page short of a large backlog (#331) or was forgotten between runs
 (#349), a private deletion marking a channel message with the same id, an
 event from a chat outside the scope stored anyway.
-
-Not covered, because it fails on `main`: a private chat backfilled by name
-while it had no messages is taken for finished for good. If it then gets a
-message before the account's first `archive sync`, or more than one
-catch-up page while updates are lost, those messages are never archived:
-the first sync recovers only chats with stored messages, a catch-up of a
-chat with no stored messages reads only its newest page, and `backfill
---private` skips a finished chat.
 """
 
 from __future__ import annotations
@@ -306,18 +298,17 @@ class ArchiveCompletenessMachine(RuleBasedStateMachine):
             code = main([*argv, "--json"])
         return code, json.loads(out.getvalue())
 
-    @initialize(events=EVENTS, first=st.sampled_from(["sync", *JOBS_FIRST]))
-    def before_the_first_sync(self, events, first):
+    @initialize(
+        events=EVENTS, first=st.sampled_from(["sync", *JOBS_FIRST]), later=EVENTS
+    )
+    def before_the_first_sync(self, events, first, later):
         """A store can be backfilled for a while before any sync runs, and
-        its chats move on meanwhile (#530). A chat backfilled while it had
-        no messages is left out: see the module docstring."""
+        its chats move on meanwhile (#530), even a chat backfilled while it
+        had no messages."""
         self._happen(events)
         if first != "sync":
             assert self._run(first, set())[0] == 0
-            stored = self._stored()
-            self._happen([("post", peer, 0) for peer in ARCHIVED if stored[peer]])
-        elif not self.telegram.live[A]:
-            self.telegram.post(A)
+            self._happen([*later, *(("post", peer, 0) for peer in ARCHIVED)])
         assert self._tg("archive", "sync")[0] == 0
 
     def _happen(self, events) -> None:
@@ -341,11 +332,7 @@ class ArchiveCompletenessMachine(RuleBasedStateMachine):
                 telegram.delete(peer, live[pick % len(live)])
 
     def _run(self, job, small) -> tuple[int, dict]:
-        """``small`` is which of the run's caps are at their smallest. A chat
-        is backfilled by name only once it has a message: see the module
-        docstring."""
-        if job == "backfill alice" and not self.telegram.live[A]:
-            job = "sync"
+        """``small`` is which of the run's caps are at their smallest."""
         limit = str(3 if "limit" in small else 100)
         dialogs = "1" if "dialogs" in small else "20"
         if job == "sync":
