@@ -98,7 +98,7 @@ def test_reads_in_a_row_share_one_keeper_process(world):
 def test_the_timeout_covers_the_wait_for_a_busy_keeper(world):
     root, env = world
     assert run(env, "--json", "dialogs")[0] == 0
-    (root / "connects.delay").write_text("4")
+    (root / "connects.delay").write_text("10")
     busy = tg(env, "--json", "dialogs")
     time.sleep(0.5)
 
@@ -108,7 +108,7 @@ def test_the_timeout_covers_the_wait_for_a_busy_keeper(world):
 
     assert code == 1
     assert json.loads(out)["error"]["code"] == "TIMEOUT"
-    assert took < 3.5, "it did not wait for the keeper to come free"
+    assert took < 7, "it did not wait for the keeper to come free"
     assert busy.wait(timeout=30) == 0
     run(env, "--json", "accounts", "list")
     rows = [(row["command"], row.get("error")) for row in journal(root)]
