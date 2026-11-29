@@ -20,16 +20,23 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import fcntl
 import io
 import json
+import os
+import signal
+import socket
 import sys
 import threading
+import time
+from collections.abc import Iterator
 from typing import IO
 
-from tgcli import cli, loop, output, session
-from tgcli.config import load_config, resolve_account
+from tgcli import cli, keep as keep_mod, loop, output, session
+from tgcli.config import Account, load_config, resolve_account
 from tgcli.errors import ConfigError, TgcliError
-from tgcli.parser import build_parser
+from tgcli.parser import build_parser, command_key
+from tgcli.state_paths import ensure_state_dir
 
 RESERVED_FLAGS = frozenset({"--account", "--session-role"})
 
@@ -87,12 +94,9 @@ def _stdin(stream: IO[str]):
         sys.stdin = previous
 
 
-def serve(
-    alias: str | None, role: str | None, requests: IO[str], replies: IO[str]
-) -> int:
-    account = resolve_account(load_config(), alias)
-    prefix = ["--account", account.alias, *(["--session-role", role] if role else [])]
-    parser = build_parser()
+@contextlib.contextmanager
+def _holding(account: Account, role: str | None) -> Iterator[None]:
+    """Keep the session connected on a loop of its own for the block."""
     event_loop = asyncio.new_event_loop()
     thread = threading.Thread(
         target=event_loop.run_forever, name="tg-serve", daemon=True
@@ -102,15 +106,166 @@ def serve(
     with loop.running_on(event_loop):
         loop.run(held.__aenter__())
         try:
-            _reply(replies, {"ready": True, "account": account.alias, "role": role})
-            for line in requests:
-                if line.strip():
-                    _reply(replies, handle(line, prefix, parser))
+            yield
         finally:
             loop.run(held.__aexit__(None, None, None))
     event_loop.call_soon_threadsafe(event_loop.stop)
     thread.join(timeout=5)
+
+
+def serve(
+    alias: str | None, role: str | None, requests: IO[str], replies: IO[str]
+) -> int:
+    account = resolve_account(load_config(), alias)
+    prefix = ["--account", account.alias, *(["--session-role", role] if role else [])]
+    parser = build_parser()
+    with _holding(account, role):
+        _reply(replies, {"ready": True, "account": account.alias, "role": role})
+        for line in requests:
+            if line.strip():
+                _reply(replies, handle(line, prefix, parser))
     return 0
+
+
+KEEP_BUSY = 75
+SLEEP_SKEW_SECONDS = 5.0
+REQUEST_WAIT_SECONDS = 5.0
+RELEASE_POLL_SECONDS = 1.0
+_DECLINED = {"declined": True}
+
+
+def keep(alias: str | None, role: str | None, idle: float) -> int:
+    """Hold one session and answer kept commands until idle or asked to go."""
+    account = resolve_account(load_config(), alias)
+    name = keep_mod.key(account.session, role)
+    ensure_state_dir("keep")
+    with keep_mod.lock_path(name).open("w") as owner:
+        try:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return KEEP_BUSY
+        lock = session.session_path(account, role).with_suffix(".lock")
+        if session.lock_file_held(lock) is True:
+            return KEEP_BUSY
+        parser = build_parser()
+        path = keep_mod.socket_path(name)
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0))
+        with _holding(account, role):
+            path.unlink(missing_ok=True)
+            keep_mod.release_path(name).unlink(missing_ok=True)
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                listener.bind(str(path))
+                os.chmod(path, 0o600)
+                listener.listen(16)
+                _keep_loop(listener, parser, name, idle)
+            finally:
+                listener.close()
+                path.unlink(missing_ok=True)
+                keep_mod.release_path(name).unlink(missing_ok=True)
+    return 0
+
+
+def _keep_loop(
+    listener: socket.socket, parser: argparse.ArgumentParser, name: str, idle: float
+) -> None:
+    mark = keep_mod.fingerprint()
+    wall, mono = time.time(), time.monotonic()
+    while True:
+        left = idle - (time.monotonic() - mono)
+        if left <= 0 or keep_mod.release_path(name).exists():
+            return
+        listener.settimeout(min(left, RELEASE_POLL_SECONDS))
+        try:
+            conn, _ = listener.accept()
+        except TimeoutError:
+            continue
+        with conn:
+            slept = (time.time() - wall) - (time.monotonic() - mono)
+            request = _read_request(conn)
+            if slept > SLEEP_SKEW_SECONDS:
+                reply, stop = _DECLINED, True
+            else:
+                reply, stop = answer(request, parser, name, mark)
+            with contextlib.suppress(OSError):
+                conn.sendall(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
+        if stop:
+            return
+        wall, mono = time.time(), time.monotonic()
+
+
+def _read_request(conn: socket.socket) -> object:
+    conn.settimeout(REQUEST_WAIT_SECONDS)
+    try:
+        with conn.makefile("r", encoding="utf-8") as reader:
+            return json.loads(reader.readline())
+    except (OSError, ValueError):
+        return None
+
+
+def answer(
+    request: object, parser: argparse.ArgumentParser, name: str, mark: str
+) -> tuple[dict, bool]:
+    """The reply to one keeper request, and whether the keeper must exit.
+
+    A request is declined, for the caller to run itself, unless it is a
+    `keep.KEPT` command for the held session from the same installed code and
+    the same config and state directory.
+    """
+    if not isinstance(request, dict):
+        return _DECLINED, False
+    if request.get("release") or request.get("fingerprint") != mark:
+        return _DECLINED, True
+    argv, env = request.get("argv"), request.get("env")
+    if not (
+        isinstance(argv, list)
+        and all(isinstance(a, str) for a in argv)
+        and isinstance(env, dict)
+        and all(
+            isinstance(k, str) and k.startswith("TGCLI_") and isinstance(v, str)
+            for k, v in env.items()
+        )
+    ):
+        return _DECLINED, False
+    if any(env.get(n) != os.environ.get(n) for n in keep_mod.SHARED_ENV):
+        return _DECLINED, False
+    with _environment(env):
+        if not _is_kept(parser, argv, name):
+            return _DECLINED, False
+        return invoke(argv, parser), False
+
+
+def _is_kept(parser: argparse.ArgumentParser, argv: list[str], name: str) -> bool:
+    try:
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            args = parser.parse_args(argv)
+        if command_key(args) not in keep_mod.KEPT:
+            return False
+        account = resolve_account(load_config(), getattr(args, "account", None))
+    except (SystemExit, TgcliError):
+        return False
+    return keep_mod.key(account.session, getattr(args, "session_role", None)) == name
+
+
+@contextlib.contextmanager
+def _environment(env: dict[str, str]) -> Iterator[None]:
+    """Run the block under the caller's `TGCLI_*` variables, not the keeper's."""
+    saved = keep_mod.tgcli_env()
+    _set_tgcli_env(env)
+    try:
+        yield
+    finally:
+        _set_tgcli_env(saved)
+
+
+def _set_tgcli_env(env: dict[str, str]) -> None:
+    for variable in keep_mod.tgcli_env():
+        del os.environ[variable]
+    os.environ.update(env)
 
 
 def _reply(replies: IO[str], payload: dict) -> None:
@@ -129,10 +284,13 @@ def main(argv: list[str] | None = None) -> int:
         metavar="NAME",
         help="session role to hold",
     )
+    parser.add_argument("--keep", type=float, metavar="SECONDS", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     replies = sys.stdout
     sys.stdout = sys.stderr
     try:
+        if args.keep is not None:
+            return keep(args.account, args.session_role, args.keep)
         return serve(args.account, args.session_role, sys.stdin, replies)
     except TgcliError as err:
         sys.stdout = replies
@@ -144,3 +302,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def entrypoint() -> None:
     sys.exit(main())
+
+
+if __name__ == "__main__":
+    entrypoint()

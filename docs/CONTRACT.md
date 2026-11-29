@@ -43,6 +43,13 @@ unset, empty, `0`, `false`, `no`, `off` leave it off. Any other value fails
 closed: a command that consults the variable exits 3 (`CONFIG`) with a message
 naming the variable and the accepted values.
 
+`TGCLI_KEEP` is how many idle seconds the connection shared by `dialogs`,
+`read`, `search`, `message`, `info` and `resolve` stays open (default 300;
+`0` makes each of them open and close its own, like every other command).
+Their stdout, exit code and journal row are the same either way; with a
+shared connection their stderr arrives when the command ends, and the
+journal's `duration_ms` does not include process start.
+
 `--session-role NAME` resolves to `sessions/<session>@<NAME>.session` before
 the client opens. Role names use the same charset/length rules as account
 aliases; `primary` is reserved (omit the flag to use the default session).

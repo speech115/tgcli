@@ -12,3 +12,4 @@ git history (`git show 8cc38cf^:docs/decisions`).
 | [ADR-0130](ADR-0130-cli-contract-commands-and-output-decisions.md) | CLI contract, commands and output decisions |
 | [ADR-0131](ADR-0131-test-script-and-hook-decisions.md) | Test, script and hook decisions |
 | [ADR-0132](ADR-0132-no-comments-in-code.md) | No comments in code |
+| [ADR-0133](ADR-0133-kept-connection-for-short-reads.md) | A kept connection for short reads |

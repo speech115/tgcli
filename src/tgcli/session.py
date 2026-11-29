@@ -10,7 +10,7 @@ from typing import IO
 
 from telethon import TelegramClient, errors as telethon_errors
 
-from tgcli import __version__, cooldown, pace
+from tgcli import __version__, cooldown, keep, pace
 from tgcli.client import Client
 from tgcli.config import Account, validate_role_name
 from tgcli.errors import ConfigError
@@ -126,6 +126,8 @@ def lock_held(session_file: Path) -> bool | None:
     """
     if not session_file.is_file():
         return False
+    if keep.alive(session_file.stem.casefold()):
+        return False
     return lock_file_held(session_file.with_suffix(".lock"))
 
 
@@ -156,6 +158,7 @@ def session_file_lock(
         wait = min(wait, max(remaining_runtime, 0.0))
     deadline = time.monotonic() + wait
     announced = False
+    next_release = quiet_until = 0.0
     handle = session_file.with_suffix(".lock").open("w")
     try:
         while True:
@@ -163,6 +166,12 @@ def session_file_lock(
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError as exc:
+                now = time.monotonic()
+                if now >= next_release:
+                    if keep.release(session_file) and not quiet_until:
+                        quiet_until = now + keep.RELEASE_QUIET_SECONDS
+                        deadline = max(deadline, now + keep.RELEASE_GRACE_SECONDS)
+                    next_release = now + keep.RELEASE_RETRY_SECONDS
                 left = deadline - time.monotonic()
                 if left <= 0:
                     remedy = (
@@ -174,7 +183,7 @@ def session_file_lock(
                         f"session {name!r} is busy (another tg process is using "
                         f"it); {remedy}"
                     ) from exc
-            if not announced:
+            if not announced and time.monotonic() >= quiet_until:
                 note(f"session {name!r} is busy; waiting up to {wait:g}s")
                 announced = True
             time.sleep(min(_BUSY_POLL_SECONDS, left))
