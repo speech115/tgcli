@@ -88,9 +88,8 @@ sends exactly that; any other flag beside `--commit` is a usage error.
   check and only re-asks Telegram, so it never forwards twice.
 - Exit 0 with `"already_sent": true` means the earlier attempt was delivered:
   stop.
-- Exit 2 "preview commit already in progress": an earlier commit is still
-  running; wait, then rerun. "preview is already used": it finished; check
-  the chat instead of making a new preview.
+- Exit 2 "preview is already used": it finished; check the chat instead of
+  making a new preview.
 
 `--format {plain,md,html}`: `send` defaults to `md`, `edit` to `plain`. `html`
 covers the full entity set, including `<tg-spoiler>`, `<blockquote

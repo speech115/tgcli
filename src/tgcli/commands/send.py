@@ -323,13 +323,13 @@ async def commit_forward(tg, preview_id: str, payload: dict) -> dict:
     destination = await _input_peer(
         tg, payload["chat"], expected_peer_id=payload.get("to_peer_id")
     )
-    if not safety.was_attempted(preview_id):
+    if not payload.get("attempted"):
         message = await tg.get_messages(source, ids=payload["message_id"])
         if message is None:
             raise NotFoundError(f"message not found: {payload['message_id']}")
         if content_fingerprint(message) != payload.get("content_sha256"):
             raise PolicyError("message changed since its preview; make a new preview")
-    safety.mark_attempted(preview_id)
+        safety.mark_attempted(preview_id)
     request = functions.messages.ForwardMessagesRequest(
         from_peer=source,
         id=[payload["message_id"]],

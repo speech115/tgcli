@@ -1,6 +1,5 @@
 """Local safety gates, write previews, and audit records for mutations."""
 
-import fcntl
 import json
 import os
 import secrets
@@ -18,7 +17,6 @@ from tgcli.state_paths import (
 )
 
 PREVIEW_TTL = timedelta(minutes=5)
-_COMMIT_LOCKS: dict[str, int] = {}
 _AUDIT_ROLE: ContextVar[str | None] = ContextVar("tgcli_audit_role", default=None)
 
 
@@ -95,6 +93,7 @@ def create_preview(payload: dict, *, now: datetime | None = None) -> dict:
     expires_at = now + PREVIEW_TTL
     record = {"payload": payload, "expires_at": expires_at.isoformat()}
     directory = ensure_state_dir("previews")
+    prune_previews(now=now)
     path = directory / f"{preview_id}.json"
     atomic.replace_text(path, json.dumps(record))
     return {"preview_id": preview_id, "expires_at": record["expires_at"], **payload}
@@ -117,20 +116,10 @@ def _expires_at(record: dict) -> datetime:
     return expires
 
 
-def _validate_preview_kind(payload: dict, expected_kind: str | None) -> None:
-    if expected_kind is not None and payload.get("kind") != expected_kind:
-        raise PolicyError(f"preview does not match {expected_kind}")
-
-
-def _expire_pending(pending: Path, path: Path) -> None:
-    """Rename an expired preview back to `.json` the moment expiry is seen,
-    so it never sits as `.pending`, which reads as a commit in progress."""
-    pending.with_suffix(".attempted").unlink(missing_ok=True)
-    try:
-        pending.replace(path)
-        os.chmod(path, 0o600)
-    except FileNotFoundError:
-        pass
+def _preview_path(preview_id: str) -> Path:
+    if not preview_id.startswith("p_") or "/" in preview_id:
+        raise PolicyError("preview is already used or does not exist")
+    return previews_dir() / f"{preview_id}.json"
 
 
 def begin_commit(
@@ -139,127 +128,62 @@ def begin_commit(
     now: datetime | None = None,
     expected_kind: str | None = None,
 ) -> dict:
-    """Move a preview to .pending, lock it, and return its payload.
+    """Return a live preview's payload; the file stays until finish_commit.
 
-    A .pending preview may be begun again after the process that began it
-    is gone: the stored random_id makes a retried network send idempotent.
-    While that process is alive it holds the `.pending` flock,
-    so a concurrent commit of the same preview is refused instead of
-    running the mutation twice. Kind and TTL are both validated before any
-    rename to `.pending`, and an already-pending preview found expired here
-    is renamed back to `.json` (T13): an expired preview always ends up in
-    the plain expired bucket, never sticky-pending.
+    No state is kept between begin and finish. Telegram is what remembers a
+    delivered write: `send` and `forward` reuse the preview's random_id (a
+    repeat answers RANDOM_ID_DUPLICATE), `edit` treats MESSAGE_NOT_MODIFIED
+    as success, `delete` is idempotent, and `clone init` holds its own slot
+    lock and re-adopts its destination by marker. So a commit that crashed
+    may simply be run again, and two commits of one preview at once deliver
+    one message.
     """
-    if not preview_id.startswith("p_") or "/" in preview_id:
-        raise PolicyError("preview is already used or does not exist")
+    path = _preview_path(preview_id)
     now = now or datetime.now(UTC)
-    path = previews_dir() / f"{preview_id}.json"
-    pending = path.with_suffix(".pending")
     try:
         record = json.loads(path.read_text())
-    except FileNotFoundError:
-        if not pending.exists():
-            raise PolicyError("preview is already used or does not exist") from None
-    else:
-        _validate_preview_kind(record["payload"], expected_kind)
-        if now >= _expires_at(record):
-            raise PolicyError("preview has expired")
-        try:
-            path.replace(pending)
-            os.chmod(pending, 0o600)
-        except FileNotFoundError:
-            if not pending.exists():
-                raise PolicyError("preview is already used or does not exist") from None
-    _lock_pending(preview_id, pending)
-    try:
-        record = json.loads(pending.read_text())
-        _validate_preview_kind(record["payload"], expected_kind)
-        if now >= _expires_at(record):
-            _expire_pending(pending, path)
-            raise PolicyError("preview has expired")
-        os.chmod(pending, 0o600)
-    except FileNotFoundError:
-        _release_commit_lock(preview_id)
+    except (FileNotFoundError, ValueError):
         raise PolicyError("preview is already used or does not exist") from None
-    except Exception:
-        _release_commit_lock(preview_id)
-        raise
+    if not isinstance(record, dict) or not isinstance(record.get("payload"), dict):
+        raise PolicyError("preview is already used or does not exist")
+    if expected_kind is not None and record["payload"].get("kind") != expected_kind:
+        raise PolicyError(f"preview does not match {expected_kind}")
+    if now >= _expires_at(record):
+        raise PolicyError("preview has expired")
     return record["payload"]
 
 
-def _lock_pending(preview_id: str, pending: Path) -> None:
-    """Hold the `.pending` flock until finish_commit or the invocation ends.
-
-    A crash or a failed invocation releases it, so a retry still proceeds.
-    The inode check refuses a lock taken on a file that finish_commit renamed
-    away in between.
-    """
-    if preview_id in _COMMIT_LOCKS:
-        return
-    try:
-        fd = os.open(pending, os.O_RDONLY)
-    except FileNotFoundError:
-        raise PolicyError("preview is already used or does not exist") from None
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(fd)
-        raise PolicyError(
-            "preview commit already in progress in another tg process; "
-            "re-run this --commit after it exits"
-        ) from None
-    try:
-        current = os.path.samestat(os.fstat(fd), pending.stat())
-    except FileNotFoundError:
-        current = False
-    if not current:
-        os.close(fd)
-        raise PolicyError("preview is already used or does not exist")
-    _COMMIT_LOCKS[preview_id] = fd
-
-
-def _release_commit_lock(preview_id: str) -> None:
-    fd = _COMMIT_LOCKS.pop(preview_id, None)
-    if fd is not None:
-        os.close(fd)
-
-
-def release_commit_locks() -> None:
-    """End-of-invocation release: what process exit does for a one-shot `tg`.
-
-    `tg-serve` runs many invocations in one process, so without this a failed
-    commit would stay locked against every other tg process until it exits.
-    """
-    for preview_id in list(_COMMIT_LOCKS):
-        _release_commit_lock(preview_id)
-
-
-def _attempt_marker(preview_id: str) -> Path:
-    return previews_dir() / f"{preview_id}.attempted"
-
-
 def mark_attempted(preview_id: str) -> None:
-    """Record that a commit's request may have reached Telegram."""
-    atomic.replace_text(_attempt_marker(preview_id), "")
-
-
-def was_attempted(preview_id: str) -> bool:
-    return _attempt_marker(preview_id).exists()
+    """Record in the preview that its request may have reached Telegram."""
+    path = _preview_path(preview_id)
+    try:
+        record = json.loads(path.read_text())
+    except (FileNotFoundError, ValueError):
+        return
+    record["payload"]["attempted"] = True
+    atomic.replace_text(path, json.dumps(record))
 
 
 def finish_commit(preview_id: str) -> None:
-    if not preview_id.startswith("p_") or "/" in preview_id:
-        raise PolicyError("preview is already used or does not exist")
-    pending = previews_dir() / f"{preview_id}.pending"
-    pending.with_suffix(".attempted").unlink(missing_ok=True)
+    """Spend a committed preview: it can never commit again."""
+    _preview_path(preview_id).unlink(missing_ok=True)
+
+
+def prune_previews(*, now: datetime | None = None) -> None:
+    """Drop preview files past their deadline, and leftovers of the older
+    `.pending`/`.attempted`/`.used` bookkeeping."""
+    now = now or datetime.now(UTC)
+    cutoff = (now - PREVIEW_TTL).timestamp()
     try:
-        used = pending.with_suffix(".used")
-        pending.replace(used)
-        os.chmod(used, 0o600)
-    except FileNotFoundError:
-        pass
-    finally:
-        _release_commit_lock(preview_id)
+        paths = list(previews_dir().iterdir())
+    except OSError:
+        return
+    for path in paths:
+        try:
+            if path.suffix != ".json" or path.stat().st_mtime < cutoff:
+                path.unlink()
+        except OSError:
+            pass
 
 
 def append_audit(action: str, account: str, details: dict) -> None:

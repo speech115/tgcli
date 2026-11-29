@@ -224,7 +224,6 @@ def _write_preview():
     made = safety.create_preview({"kind": "send", "text": "x"})
     safety.begin_commit(made["preview_id"])
     safety.mark_attempted(made["preview_id"])
-    safety.release_commit_locks()
 
 
 def _finish_preview():
