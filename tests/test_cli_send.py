@@ -1,8 +1,6 @@
 import hashlib
 import json
 import mimetypes
-import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -303,52 +301,30 @@ def test_send_media_commit_reports_already_sent_on_duplicate_random_id(
     [request] = client.requests
     assert isinstance(request, functions.messages.SendMediaRequest)
     assert request.random_id == 782
-    used = safety.previews_dir() / f"{preview['preview_id']}.used"
-    assert used.exists()
+    spent = safety.previews_dir() / f"{preview['preview_id']}.json"
+    assert not spent.exists()
     result = json.loads(safety.audit_path().read_text().splitlines()[-1])
     assert result["action"] == "send-result"
     assert result["already_sent"] is True
 
 
-def test_send_commit_refuses_while_another_process_commits_the_preview(
+def test_two_commits_of_one_preview_send_the_same_random_id(
     config_env, monkeypatch, capsys
 ):
+    """Nothing locks a commit: a second one while the first is still running
+    goes ahead, and Telegram answers the repeat of the preview's random_id
+    with RANDOM_ID_DUPLICATE, so one message is delivered."""
     client = SendClient()
     make_session_fake(monkeypatch, client)
     assert main(["send", "@alice", "hello", "--preview", "--json"]) == 0
     preview_id = json.loads(capsys.readouterr().out)["preview_id"]
-    first = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            "import sys; from tgcli import safety; "
-            "safety.begin_commit(sys.argv[1]); print('begun', flush=True); "
-            "sys.stdin.read()",
-            preview_id,
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        assert first.stdout.readline() == "begun\n"
-        exit_code = main(["send", "--commit", preview_id, "--json"])
-    finally:
-        first.communicate("")
-
-    assert exit_code == 2
-    error = json.loads(capsys.readouterr().out)["error"]
-    assert error["code"] == "BLOCKED"
-    assert "already in progress" in error["message"]
-    assert not any(
-        isinstance(request, functions.messages.SendMessageRequest)
-        for request in client.requests
-    )
-    assert not safety.audit_path().exists()
+    random_id = safety.begin_commit(preview_id)["random_id"]
 
     assert main(["send", "--commit", preview_id, "--json"]) == 0
+
     [request] = client.requests
     assert isinstance(request, functions.messages.SendMessageRequest)
+    assert request.random_id == random_id
 
 
 def _box(kind: bytes, payload: bytes) -> bytes:

@@ -14,3 +14,4 @@ git history (`git show 8cc38cf^:docs/decisions`).
 | [ADR-0132](ADR-0132-no-comments-in-code.md) | No comments in code |
 | [ADR-0133](ADR-0133-kept-connection-for-short-reads.md) | A kept connection for short reads |
 | [ADR-0134](ADR-0134-listener-instead-of-polling.md) | A listener instead of polling |
+| [ADR-0135](ADR-0135-telegram-remembers-a-commit.md) | Telegram remembers a commit |

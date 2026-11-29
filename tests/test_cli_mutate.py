@@ -163,7 +163,7 @@ def test_edit_commit_retry_converges_after_ambiguous_success(config_env, monkeyp
     assert main(["edit", "--commit", preview["preview_id"]]) == 2
     assert main(["edit", "--commit", preview["preview_id"]]) == 0
     assert client.edited == [("@chan", 2, "new"), ("@chan", 2, "new")]
-    assert not (safety.previews_dir() / f"{preview['preview_id']}.pending").exists()
+    assert not (safety.previews_dir() / f"{preview['preview_id']}.json").exists()
 
 
 def test_delete_commit_revokes(config_env, monkeypatch, capsys):

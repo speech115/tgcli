@@ -79,7 +79,7 @@ class Telegram:
 class SendHandshakeMachine(RuleBasedStateMachine):
     """H1-H4 of `preview_commit`, the retryable `random_id` (ADR-0028), the
     duplicate-confirmation and RANDOM_ID_DUPLICATE fixes (#390), expired
-    previews never sticky-pending (ADR-0102), handshakes keyed by command
+    previews refused, spent previews removed, handshakes keyed by command
     (#449), the pinned preview peer (#520) and 0600 previews."""
 
     previews = Bundle("previews")
@@ -108,12 +108,7 @@ class SendHandshakeMachine(RuleBasedStateMachine):
         return code, json.loads(out.getvalue())
 
     def _file(self, preview_id) -> Path:
-        (found,) = (
-            path
-            for path in safety.previews_dir().iterdir()
-            if path.stem == preview_id and path.suffix != ".attempted"
-        )
-        return found
+        return safety.previews_dir() / f"{preview_id}.json"
 
     @rule(target=previews, text=TEXTS)
     def preview(self, text):
@@ -184,7 +179,7 @@ class SendHandshakeMachine(RuleBasedStateMachine):
 
     def _expire(self, preview_id):
         path = self._file(preview_id)
-        if path.suffix == ".used":
+        if not path.exists():
             return
         record = json.loads(path.read_text())
         record["expires_at"] = "2020-01-01T00:00:00+00:00"
@@ -199,13 +194,12 @@ class SendHandshakeMachine(RuleBasedStateMachine):
             assert request.peer.user_id == ALICE
 
     @invariant()
-    def a_spent_or_expired_preview_is_never_left_pending(self):
+    def a_spent_preview_is_gone_and_a_live_one_stays_private(self):
         for preview_id, shown in self.shown.items():
             path = self._file(preview_id)
-            assert path.stat().st_mode & 0o777 == 0o600
-            assert (path.suffix == ".used") == shown["used"]
-            if shown.get("refused_as_expired"):
-                assert path.suffix == ".json"
+            assert path.exists() != shown["used"]
+            if path.exists():
+                assert path.stat().st_mode & 0o777 == 0o600
 
     @invariant()
     def every_request_was_audited_before_it_left(self):
@@ -226,7 +220,6 @@ class SendHandshakeMachine(RuleBasedStateMachine):
             assert len(results) == (1 if shown["used"] else 0)
 
     def teardown(self):
-        safety.release_commit_locks()
         os.umask(self.umask)
         self.patch.undo()
         self.directory.cleanup()
