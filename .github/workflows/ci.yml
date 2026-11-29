@@ -56,7 +56,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
       - name: Run tests
-        run: env TGCLI_READONLY=1 TGCLI_ACCOUNT=gate-isolation TGCLI_TEST_SHARD=${{ matrix.shard }}/3 uv run pytest -q -n auto --dist worksteal --ignore=tests/live
+        run: env TGCLI_READONLY=1 TGCLI_ACCOUNT=gate-isolation TGCLI_TEST_SHARD=${{ matrix.shard }}/3 uv run pytest -q -n 6 --dist worksteal --durations=12 --ignore=tests/live
 
   test:
     name: test
