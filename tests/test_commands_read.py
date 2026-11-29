@@ -116,6 +116,8 @@ async def test_fetch_message_missing_message_raises_not_found():
     entity = ns(id=-1001234, title="Channel")
 
     class FakeTelegram:
+        session = ns(get_entity_rows_by_username=lambda username: None)
+
         async def get_entity(self, chat):
             assert chat == "@chan"
             return entity
