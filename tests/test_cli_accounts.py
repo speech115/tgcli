@@ -47,7 +47,8 @@ def test_accounts_list_verbose_keeps_data_on_stdout_and_writes_debug_to_stderr(
         "DEBUG tgcli.cli: completed command=accounts exit_code=0 duration_ms="
         in captured.err
     )
-    assert captured.out == "main | main\n"
+    assert json.loads(captured.out)["accounts"][0]["alias"] == "main"
+    assert captured.out.startswith("{\n  ")
 
 
 def test_malformed_command_returns_runtime_error_not_system_exit(capsys):

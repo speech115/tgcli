@@ -62,3 +62,12 @@ def test_emit_json_writes_nothing_when_encoding_fails_late(capsys):
     with pytest.raises(ValueError):
         output.emit_json(data)
     assert capsys.readouterr().out == ""
+
+
+def test_emit_readable_is_the_json_document_indented_and_escaped(capsys):
+    hostile = "a\x7fb\x9bc"
+    output.emit_readable({"s": hostile, "ru": "привет"})
+    out = capsys.readouterr().out
+    assert out.startswith('{\n  "s"')
+    assert "\x7f" not in out and "\x9b" not in out
+    assert json.loads(out) == {"s": hostile, "ru": "привет"}

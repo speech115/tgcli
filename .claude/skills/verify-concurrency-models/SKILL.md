@@ -36,6 +36,19 @@ Sync commit: `a5afb1e` (main)
      - `RetryRecoversAfterLostReply`: a retry after a lost reply is never blocked by a post-attempt source edit so `random_id` deduplication still runs.
      - `NoLeakedFlock`: when no worker is inside a commit, the preview lock is free.
 
+3. **Archive completeness explorer** (`tests/models/archive_model.py`, run by `tests/test_archive_model.py`)
+   - Not an abstract model: every transition runs the real `archive.sync.sync_archive` and `archive.backfill.backfill_one` on a real SQLite store against a small fake Telegram.
+   - Bounds (`Bounds`): one private chat with `history` messages, `posts` new messages, `edits` edits, one lost stretch of updates, pages of `page` messages, and one failure (kill, flood, connection error) at any request of any run.
+   - Property: from every reachable state, clean `archive sync` and `archive backfill` runs reach a store that holds every message of the chat.
+   - Before editing `src/tgcli/archive/{sync,backfill,store,sync_state,changes}.py`, also run the larger bounds the gate skips (about 3 minutes):
+     `uv run python -c "from tests.models.archive_model import *; print(explore(Bounds()))"`
+
+4. **Clone single-failure sweep** (`tests/models/clone_sweep.py`, run by `tests/test_clone_sweep.py`)
+   - Runs the real `tg clone sync`, fails each request of the run in each way a request can fail (before Telegram ran it: flood, 5xx, kill; after a send landed: answer lost, kill), then runs cleanly until exit 0.
+   - Property: the destination ends with exactly what a failure-free run produces: nothing lost, nothing sent twice, the same recorded copies and reply placement, no manual repair.
+   - `sweep(scenario, depth=2)` also fails each request of the run after the first failure (minutes per scenario; not in the gate).
+   - Two scenarios are `xfail(strict=True)` until issues #532 and #533 are fixed; the fix removes the mark.
+
 What is left out: crash-induced disk corruption mid-`os.replace`, kernel flock failure, and multi-preview interactions (covered separately by `tests/test_safety.py`, `tests/test_atomic.py`, and `tests/test_cli_clone_init.py`).
 
 ## When to run

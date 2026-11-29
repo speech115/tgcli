@@ -178,22 +178,6 @@ async def sync_all(tg, account_alias: str, *, limit: int | None = None) -> dict:
     return data
 
 
-def sync_all_rows(data: dict) -> list[tuple]:
-    rows = []
-    for entry in data["clones"]:
-        sync = entry.get("sync") or {}
-        rows.append(
-            (
-                entry["source"],
-                entry["title"],
-                sync.get("copied"),
-                sync.get("more"),
-                (entry.get("error") or {}).get("code"),
-            )
-        )
-    return rows
-
-
 def _refuse_during_flood(clone_state: state.CloneState) -> None:
     left = clone_state.flood_left()
     if left is not None:
@@ -569,7 +553,6 @@ async def _finish(run: _Run, warned_unstarted) -> dict:
             f"clone sync finished with {len(run.quote_flattened)} quote fallback(s)",
             data,
             cause=PolicyError("clone planted quote fallback(s)"),
-            rows=sync_rows(data),
         )
     if capped and not more:
         data["stop_reason"] = "wall_clock_cap"
@@ -638,29 +621,3 @@ def _idle_document(clone_state: state.CloneState) -> dict:
     )
     data["remaining"] = False
     return data
-
-
-def sync_rows(data: dict) -> list[tuple]:
-    clone = data["clone"]
-    sync = data["sync"]
-    return [
-        (
-            sync["copied"],
-            sync["forwarded"],
-            sync["reuploaded"],
-            sync["snapshots"],
-            sync["reply_flattened"],
-            len(sync["quote_flattened"]),
-            sync["skipped_service"],
-            len(sync["skipped_unsupported"]),
-            sync["topics_created"],
-            sync["cursor"],
-            clone["id"],
-            clone["source"]["id"],
-            clone["destination"]["id"],
-            sync["more"],
-            sync["skipped_autoforward"],
-            sync["discussion_cursor"],
-            len(sync["markup_dropped"]),
-        )
-    ]

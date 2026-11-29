@@ -167,7 +167,6 @@ async def download_media_bulk(
             f"bulk media download finished with {len(failed)} failure(s)",
             data,
             cause=cause,
-            rows=bulk_to_rows(data),
         )
     return data
 
@@ -240,11 +239,6 @@ async def _iter_bulk_candidates(
         )
 
 
-def bulk_to_rows(data: dict) -> list[tuple]:
-    """One frozen `media download` row per downloaded item (the CLI contract)."""
-    return [(item["path"], item["bytes"], item["resumed"], 1) for item in data["items"]]
-
-
 def _manifest_item(message, kind: str) -> dict:
     file = getattr(message, "file", None)
     return {
@@ -288,16 +282,3 @@ async def manifest(
         "items": items,
         "count": len(items),
     }
-
-
-def manifest_to_rows(data: dict) -> list[tuple]:
-    return [
-        (
-            item["message_id"],
-            item["type"],
-            item["size"],
-            item["mime"] or "",
-            item["filename"] or "",
-        )
-        for item in data["items"]
-    ]

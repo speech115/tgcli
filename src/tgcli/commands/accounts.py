@@ -28,10 +28,6 @@ def list_accounts(config: Config) -> dict:
     }
 
 
-def to_rows(data: dict) -> list[tuple]:
-    return [(entry["alias"], entry["session"]) for entry in data["accounts"]]
-
-
 def show_account(config: Config, alias: str) -> dict:
     account = config.accounts.get(alias)
     if account is None:
@@ -69,20 +65,6 @@ def show_account(config: Config, alias: str) -> dict:
         "authorized": None,
         "roles": roles,
     }
-
-
-def show_rows(data: dict) -> list[tuple]:
-    return [
-        (
-            data["alias"],
-            data["exists"],
-            data["bytes"],
-            data["modified"],
-            data["locked"],
-            data["backup"],
-            data["authorized"],
-        )
-    ]
 
 
 def _table_path(line: str) -> tuple[str, ...] | None:
@@ -301,18 +283,6 @@ def _lock_sessions(paths: Iterable[Path]) -> Iterator[None]:
 
 def _any_status(paths: Iterable[Path]) -> str:
     return "deleted" if any(path.is_file() for path in paths) else "absent"
-
-
-def remove_rows(data: dict) -> list[tuple]:
-    return [
-        (
-            data["alias"],
-            data["config"],
-            data["session"],
-            data["backup"],
-            data.get("role"),
-        )
-    ]
 
 
 def _reject_colliding_alias(config_path: Path, alias: str) -> None:

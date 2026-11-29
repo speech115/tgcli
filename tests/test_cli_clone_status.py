@@ -42,10 +42,10 @@ def _run(capsys, argv):
     return code, out
 
 
-def test_status_plain_shows_the_destination_title(capsys):
+def test_status_readable_shows_the_destination_title(capsys):
     _seed(100000001, 111, "Alpha", dest=222, dest_title="[Clone] Alpha")
 
-    code, out = _run(capsys, ["clone", "status", "--plain"])
+    code, out = _run(capsys, ["clone", "status"])
     assert code == 0
     assert "[Clone] Alpha" in out
 
@@ -100,11 +100,11 @@ def test_status_marks_corrupt_state_instead_of_crashing(capsys):
     assert payload["clones"][0]["unreadable"] is True
 
 
-def test_status_plain_output_flags_unreadable(capsys):
+def test_status_readable_output_flags_unreadable(capsys):
     legacy = "c" * 64
     _write_corrupt(legacy)
 
-    code, out = _run(capsys, ["clone", "status", "--plain"])
+    code, out = _run(capsys, ["clone", "status"])
     assert code == 0
     assert "unreadable" in out
     assert legacy[:12] in out
