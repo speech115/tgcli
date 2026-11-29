@@ -183,10 +183,27 @@ def test_only_short_reads_go_to_a_keeper(env, monkeypatch, started, argv):
         (["search", "--all", "--", "--account", "other"], (None, None)),
         (["--account"], None),
         (["--max-runtime", "read", "clone", "sync"], None),
+        (["--timeout", "soon", "read", "chat"], None),
     ],
 )
 def test_target_reads_the_session_flags_wherever_they_stand(argv, expected):
-    assert keep.target(argv) == expected
+    found = keep.target(argv)
+    assert (found and (found.account, found.role)) == expected
+
+
+@pytest.mark.parametrize(
+    ("argv", "timeout"),
+    [
+        (["read", "chat"], 60.0),
+        (["--timeout", "5", "read", "chat"], 5.0),
+        (["read", "chat", "--timeout=2.5"], 2.5),
+        (["--timeout", "0", "read", "chat"], None),
+        (["--timeout", "inf", "read", "chat"], None),
+    ],
+)
+def test_target_reads_the_timeout_the_command_will_use(argv, timeout):
+    found = keep.target(argv)
+    assert found is not None and found.timeout == timeout
 
 
 def test_a_keeper_refuses_what_is_not_a_kept_read_for_its_session(
@@ -259,6 +276,34 @@ def test_a_keeper_nobody_can_reach_is_told_to_go_through_a_file(
         assert keeper.poll() == 0
 
     assert not keep.release_path("main").exists()
+
+
+def test_a_busy_keeper_is_told_to_go_through_the_file(env, monkeypatch, started):
+    install(monkeypatch, ConnectingClient())
+    monkeypatch.setattr(serve, "RELEASE_POLL_SECONDS", 0.05)
+    keeper = Keeper().start()
+    started.append(keeper)
+
+    def busy(name, payload, wait=0.0):
+        raise keep.ReplyTimeout
+
+    monkeypatch.setattr(keep, "ask", busy)
+
+    with session.session_file_lock(session.session_path(MAIN)):
+        assert keeper.poll() == 0, "the keeper saw the release file and let go"
+
+
+def test_a_read_without_a_deadline_waits_for_its_reply(env, monkeypatch):
+    waits = []
+
+    def answered(name, payload, wait=0.0):
+        waits.append(wait)
+        return {"exit_code": 0, "stdout": "", "stderr": ""}
+
+    monkeypatch.setattr(keep, "ask", answered)
+
+    assert keep.try_kept(["--timeout", "0", "--json", "dialogs"]) == 0
+    assert waits == [None], "no deadline means no wait limit"
 
 
 def test_a_kept_session_is_not_reported_locked(env, monkeypatch, started):

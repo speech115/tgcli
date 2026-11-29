@@ -184,15 +184,72 @@ def _keep_loop(
         with conn:
             slept = (time.time() - wall) - (time.monotonic() - mono)
             request = _read_request(conn)
-            if slept > SLEEP_SKEW_SECONDS:
+            if _hung_up(conn):
+                reply, stop = None, False
+            elif slept > SLEEP_SKEW_SECONDS:
                 reply, stop = _DECLINED, True
             else:
-                reply, stop = answer(request, parser, name, mark)
-            with contextlib.suppress(OSError):
-                conn.sendall(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
+                try:
+                    with _cancel_on_hangup(conn):
+                        reply, stop = answer(request, parser, name, mark)
+                except KeyboardInterrupt:
+                    return
+            if reply is not None:
+                with contextlib.suppress(OSError):
+                    conn.sendall(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
         if stop:
             return
         wall, mono = time.time(), time.monotonic()
+
+
+def _hung_up(conn: socket.socket) -> bool:
+    """True when the caller closed its end: it gave up on this request."""
+    conn.setblocking(False)
+    try:
+        return conn.recv(1, socket.MSG_PEEK) == b""
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+    finally:
+        conn.setblocking(True)
+
+
+@contextlib.contextmanager
+def _cancel_on_hangup(conn: socket.socket) -> Iterator[None]:
+    """Interrupt the running request when its caller goes away.
+
+    The caller sends nothing after its request, so a read that returns is
+    the caller closing: it was interrupted, killed, or ran out of its
+    `--timeout`. The request then stops as a Ctrl-C would, and its journal
+    row says INTERRUPTED. Off the main thread there is no signal to raise.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    done = threading.Event()
+    guard = threading.Lock()
+
+    def watch() -> None:
+        try:
+            conn.recv(1)
+        except OSError:
+            pass
+        with guard:
+            if not done.is_set():
+                os.kill(os.getpid(), signal.SIGINT)
+
+    conn.settimeout(None)
+    watcher = threading.Thread(target=watch, name="tg-keep-watch", daemon=True)
+    watcher.start()
+    try:
+        yield
+    finally:
+        with guard:
+            done.set()
+        with contextlib.suppress(OSError):
+            conn.shutdown(socket.SHUT_RD)
+        watcher.join(timeout=1)
 
 
 def _read_request(conn: socket.socket) -> object:

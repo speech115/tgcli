@@ -55,6 +55,13 @@ this process exactly as before.
   `TGCLI_CONFIG` or `TGCLI_STATE_DIR` differs from the keeper's, is declined.
   Each request runs under the caller's `TGCLI_*` variables, which are put
   back afterwards.
+- **The caller's `--timeout` and signals still hold.** `tg` counts the
+  command's `--timeout` (60 s by default) from its own start, through the
+  wait for a busy or starting keeper, and reports TIMEOUT itself when it runs
+  out. The keeper watches each request's connection: when the caller goes
+  away (it timed out, was interrupted or killed) the request stops as a
+  Ctrl-C would, journaled INTERRUPTED, and the keeper exits; a request whose
+  caller left before it started is skipped without a row.
 - **A keeper starts only on a free session.** If another process holds the
   session lock the keeper exits at once (`KEEP_BUSY`) and the command waits
   for the lock itself, with the usual note.
