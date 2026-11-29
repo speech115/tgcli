@@ -28,6 +28,14 @@ def test_load_phone_absent_returns_none(state):
     assert login_state.load_phone(record["login_id"]) is None
 
 
+def test_a_phone_sidecar_that_is_not_utf8_reads_as_absent(state):
+    record = login_state.create_attempt(
+        "main", "phone", api_id=1, api_hash="h", now=NOW
+    )
+    (state / "logins" / f"{record['login_id']}.phone").write_bytes(b"+1\xff")
+    assert login_state.load_phone(record["login_id"]) is None
+
+
 def test_update_attempt_rewrites_atomically(state):
     record = login_state.create_attempt(
         "main", "phone", api_id=1, api_hash="h", now=NOW

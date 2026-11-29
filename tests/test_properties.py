@@ -19,7 +19,7 @@ from tgcli import chatref
 from tgcli.clone import state, statedb
 from tgcli.clone.state import CloneState
 from tgcli.errors import PolicyError
-from tgcli.formatting import render
+from tgcli.markup import render
 
 DETERMINISTIC = settings(max_examples=200, derandomize=True)
 

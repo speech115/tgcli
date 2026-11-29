@@ -1,8 +1,11 @@
 # tgcli — agent rules
 
 tgcli is a stateless Telegram CLI over Telethon for its owner and agents:
-JSON on stdout, fixed exit codes, and preview → commit for every write. No
-daemons; state lives only in `~/.config/tgcli/` and `~/.local/state/tgcli/`.
+JSON on stdout, fixed exit codes, and preview → commit for every write. The
+only standing process is the optional per-account listener (`tg-serve
+--listen`, ADR-0134); short reads otherwise share a connection that closes
+itself after five idle minutes (ADR-0133). State lives only in
+`~/.config/tgcli/` and `~/.local/state/tgcli/`.
 
 - Using the CLI: [SKILL.md](SKILL.md) and `tg COMMAND --help`.
 - What callers rely on (streams, exit codes, journal): [docs/CONTRACT.md](docs/CONTRACT.md).

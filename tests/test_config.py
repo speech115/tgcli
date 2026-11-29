@@ -1,5 +1,8 @@
+import json
+
 import pytest
 
+from tgcli.cli import main
 from tgcli.config import load_config, validate_session_stem
 from tgcli.errors import ConfigError
 
@@ -106,3 +109,25 @@ def test_load_config_rejects_invalid_alias_charset(tmp_path, alias):
     path.write_text(f'[accounts."{alias}"]\napi_id = 1\napi_hash = "h"\n')
     with pytest.raises(ConfigError, match="invalid account alias"):
         load_config(path)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'default_account = "main\n',
+        b'[accounts.main]\napi_id = 1\napi_hash = "\xff"\n',
+    ],
+    ids=["not TOML", "not UTF-8"],
+)
+def test_a_config_that_cannot_be_read_exits_as_a_config_error(
+    body, tmp_path, monkeypatch, capsys
+):
+    path = tmp_path / "config.toml"
+    path.write_bytes(body)
+    monkeypatch.setenv("TGCLI_CONFIG", str(path))
+
+    code = main(["accounts", "list", "--json"])
+
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert (code, error["code"]) == (3, "CONFIG")
+    assert str(path) in error["message"]

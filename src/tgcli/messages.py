@@ -59,9 +59,6 @@ def media_kind(message) -> str | None:
     return None
 
 
-MEDIA_KINDS = ("photo", "video", "video_note", "audio", "voice", "document")
-
-
 def _media_info(message) -> dict | None:
     file = getattr(message, "file", None)
     if file is None:

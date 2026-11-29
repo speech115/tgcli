@@ -20,12 +20,10 @@ from typing import NoReturn
 
 from tgcli import (
     deadline,
-    dispatch,
     invocations,
     output,
     pace,
     preflight,
-    preview_commit,
     registry,
     safety,
 )
@@ -170,6 +168,8 @@ def _execute(args, spec: registry.Command) -> dict:
 
 def _execute_network(args, config) -> dict:
     """Own account resolution, audit context, and one network invocation."""
+    from tgcli import dispatch, preview_commit
+
     account = resolve_account(config, args.account)
     args.account = account.alias
     if args.verbose:
@@ -243,6 +243,7 @@ def main(
     error_site = error_type = None
     retry_after = None
     result_data: dict | None = None
+    envelope: TgcliError | None = None
     try:
         with _honest_termination():
             with deadline.armed(args.timeout):
@@ -255,8 +256,7 @@ def main(
         error_code = "USAGE"
         exit_code = 1
         if args.json:
-            with _tolerate_hangup():
-                output.emit_error(UsageError("invalid arguments"), as_json=True)
+            envelope = UsageError("invalid arguments")
     except BrokenPipeError:
         _silence_stdout()
         error_code = "BROKEN_PIPE"
@@ -271,11 +271,9 @@ def main(
             else:
                 output.emit_error(err, as_json=False)
     except deadline.AlarmFired:
-        timed_out = CommandTimeoutError("invocation deadline exceeded")
-        error_code = timed_out.code
-        exit_code = timed_out.exit_code
-        with _tolerate_hangup():
-            output.emit_error(timed_out, as_json=args.json)
+        envelope = CommandTimeoutError("invocation deadline exceeded")
+        error_code = envelope.code
+        exit_code = envelope.exit_code
     except _TerminationSignal as err:
         error_code = "TERMINATED"
         exit_code = 128 + err.signum
@@ -285,19 +283,14 @@ def main(
         error_site = _error_site(err)
         exit_code = err.exit_code
         retry_after = err.details.get("retry_after")
-        with _tolerate_hangup():
-            output.emit_error(err, as_json=args.json)
+        envelope = err
     except Exception as err:
         error_code = "RUNTIME"
         error_site, error_type = _error_site(err), type(err).__name__
         exit_code = 1
         if args.verbose:
             sys.stderr.write(mask_phones_in_text(traceback.format_exc()))
-        with _tolerate_hangup():
-            output.emit_error(
-                TgcliError(str(err) or type(err).__name__),
-                as_json=args.json,
-            )
+        envelope = TgcliError(str(err) or type(err).__name__)
     except BaseException as err:
         interrupted = isinstance(err, KeyboardInterrupt)
         error_code = "INTERRUPTED" if interrupted else "UNHANDLED"
@@ -313,6 +306,9 @@ def main(
                 exit_code,
                 duration_ms,
             )
+        if envelope is not None:
+            with _tolerate_hangup():
+                output.emit_error(envelope, as_json=args.json)
         stop_reason = None
         if isinstance(result_data, dict):
             stop_reason = result_data.get("stop_reason")

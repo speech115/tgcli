@@ -26,7 +26,9 @@ directories, and every write leaves an audit line.
 
 > Third-party tool, not affiliated with Telegram. Every `tg` command is a
 > foreground process that exits; `tg-serve` holds a session only while its
-> caller runs.
+> caller runs, the connection short reads share closes itself after five
+> idle minutes, and the one standing process is an optional per-account
+> listener (`tg-serve --listen`).
 
 ## Features
 
@@ -333,6 +335,43 @@ invocation would print.
 - If the session cannot be opened, the server writes the error envelope
   instead of the ready line and exits with its code.
 - Requests run one at a time; closing stdin ends the server.
+
+### The kept connection
+
+`dialogs`, `read`, `search`, `message`, `info` and `resolve` do not open the
+session themselves. `tg` hands them to a keeper, a `tg-serve --keep` process
+it starts on the first such call, which holds the session connected and
+answers on a unix socket in `~/.local/state/tgcli/keep/`
+([ADR-0133](decisions/ADR-0133-kept-connection-for-short-reads.md)).
+
+- It exits after 300 s without a request; `TGCLI_KEEP=SECONDS` changes that
+  and `TGCLI_KEEP=0` turns the whole path off.
+- Any other `tg` command that needs the session asks the keeper to let go
+  and gets the lock within a second; `accounts show` and `doctor` report a
+  kept session as free.
+- It retires on its own when the installed code changes or the Mac slept.
+- To see one: `pgrep -fl "tgcli.serve"`. To stop one: run any command that
+  takes the session (`tg --json doctor --connect`), or `pkill -f
+  "tgcli.serve.*--keep"`.
+
+### The listener
+
+`tg-serve --account ALIAS --listen` is a keeper that never goes idle and asks
+Telegram to push updates
+([ADR-0134](decisions/ADR-0134-listener-instead-of-polling.md)). It answers
+kept reads like any keeper, and runs `archive sync` for its account when it
+first takes the session, about two seconds after pushed messages go quiet (at most
+once every 30 s), and every 15 minutes. A push is only a hint: the sync reads
+the archive's own changes cursor, so nothing is lost while the listener is
+down or has lent the session out.
+
+- Any other `tg` that needs the session gets it as from a keeper; the
+  listener waits until the session is free again and takes it back.
+- It exits when the installed code changes. Run it under launchd with
+  `KeepAlive`, so the new code starts within seconds.
+- It is the keeper for its session, so no second process holds it.
+- Run it with `TGCLI_NO_SEND=1`, not `TGCLI_READONLY=1`: the archive sync is
+  a local write that `TGCLI_READONLY` blocks.
 
 ## Status and contributing
 

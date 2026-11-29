@@ -142,13 +142,7 @@ class Client(TelegramClient):
 
     async def _by_display_name(self, name: str):
         for marked_id, access_hash in _rows_named(self.session, name):
-            real_id, kind = utils.resolve_id(marked_id)
-            if kind is types.PeerUser:
-                peer = types.InputPeerUser(real_id, access_hash)
-            elif kind is types.PeerChannel:
-                peer = types.InputPeerChannel(real_id, access_hash)
-            else:
-                peer = types.InputPeerChat(real_id)
+            peer = _input_peer(marked_id, access_hash)
             fresh, _ = await unless_refused(super().get_entity(peer))
             if fresh is not None:
                 return fresh
@@ -162,16 +156,10 @@ class Client(TelegramClient):
         row = session.get_entity_rows_by_username(username)
         if not row:
             return None
-        marked_id, access_hash = row
-        real_id, kind = utils.resolve_id(marked_id)
-        if kind is types.PeerUser:
-            peer = types.InputPeerUser(real_id, access_hash)
-        elif kind is types.PeerChannel:
-            peer = types.InputPeerChannel(real_id, access_hash)
-        else:
+        if utils.resolve_id(row[0])[1] is types.PeerChat:
             return None
-        fresh, _ = await unless_refused(super().get_entity(peer))
-        if fresh is None or username not in _usernames(fresh):
+        fresh, _ = await unless_refused(super().get_entity(_input_peer(*row)))
+        if fresh is None or not has_username(fresh, username):
             return None
         return fresh
 
@@ -194,6 +182,34 @@ def _rows_named(session: Any, name: str) -> list[tuple[int, int]]:
             cursor.close()
     row = session.get_entity_rows_by_name(name)
     return [row] if row else []
+
+
+def cached_peers(
+    session: Any, ref: str
+) -> list[tuple[types.TypeInputPeer, str | None]]:
+    """Peers the session file maps `ref` to, each with the username to confirm."""
+    if _is_display_name(ref):
+        return [(_input_peer(*row), None) for row in _rows_named(session, ref)]
+    username, is_invite = utils.parse_username(ref)
+    if not username or is_invite:
+        return []
+    row = session.get_entity_rows_by_username(username)
+    if not row or utils.resolve_id(row[0])[1] is types.PeerChat:
+        return []
+    return [(_input_peer(*row), username)]
+
+
+def _input_peer(marked_id: int, access_hash: int) -> types.TypeInputPeer:
+    real_id, kind = utils.resolve_id(marked_id)
+    if kind is types.PeerUser:
+        return types.InputPeerUser(real_id, access_hash)
+    if kind is types.PeerChannel:
+        return types.InputPeerChannel(real_id, access_hash)
+    return types.InputPeerChat(real_id)
+
+
+def has_username(entity, username: str) -> bool:
+    return username.lower() in _usernames(entity)
 
 
 def _usernames(entity) -> set[str]:

@@ -1,4 +1,4 @@
-"""Tests for optional rich-text formatting (tgcli.formatting)."""
+"""Tests for optional rich-text formatting (tgcli.markup)."""
 
 import pytest
 from telethon.tl.types import (
@@ -6,7 +6,7 @@ from telethon.tl.types import (
     MessageEntitySpoiler,
 )
 
-from tgcli import formatting
+from tgcli import markup
 from tgcli.errors import PolicyError
 
 
@@ -15,25 +15,25 @@ def _types(entities):
 
 
 def test_html_span_spoiler():
-    text, entities = formatting.render('<span class="tg-spoiler">x</span>', "html")
+    text, entities = markup.render('<span class="tg-spoiler">x</span>', "html")
     assert text == "x"
     assert _types(entities) == [MessageEntitySpoiler]
 
 
 def test_html_plain_blockquote_not_collapsed():
-    _text, entities = formatting.render("<blockquote>a</blockquote>", "html")
+    _text, entities = markup.render("<blockquote>a</blockquote>", "html")
     assert entities[0].collapsed in (False, None)
 
 
 def test_md_bold():
-    text, entities = formatting.render("**жир** тут", "md")
+    text, entities = markup.render("**жир** тут", "md")
     assert text == "жир тут"
     assert _types(entities) == [MessageEntityBold]
 
 
 def test_unknown_format_raises():
     try:
-        formatting.render("x", "rtf")
+        markup.render("x", "rtf")
     except ValueError:
         return
     raise AssertionError("expected ValueError for unknown format")
@@ -42,7 +42,7 @@ def test_unknown_format_raises():
 @pytest.mark.parametrize("text", ["if a<b then c", "x<y", "tail <b>bold"])
 def test_html_unterminated_markup_is_blocked(text):
     with pytest.raises(PolicyError) as excinfo:
-        formatting.render(text, "html")
+        markup.render(text, "html")
     assert excinfo.value.exit_code == 2
 
 
@@ -52,10 +52,10 @@ def test_html_unterminated_markup_is_blocked(text):
 )
 def test_html_unsupported_tag_is_blocked(text):
     with pytest.raises(PolicyError) as excinfo:
-        formatting.render(text, "html")
+        markup.render(text, "html")
     assert excinfo.value.exit_code == 2
 
 
 def test_html_comment_is_blocked():
     with pytest.raises(PolicyError):
-        formatting.render("a <!-- note --> b", "html")
+        markup.render("a <!-- note --> b", "html")

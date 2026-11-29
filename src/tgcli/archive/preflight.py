@@ -7,7 +7,6 @@ Each public `prepare_*`/`apply_*` is one leaf's preflight hook in
 from __future__ import annotations
 
 from tgcli.archive import (
-    backfill as backfill_mod,
     explore as explore_mod,
     limits,
     search as search_mod,
@@ -60,6 +59,8 @@ def prepare_transcribe(args) -> None:
 
 
 def apply_backfill(args) -> None:
+    from tgcli.archive import backfill as backfill_mod
+
     private = bool(getattr(args, "private", False))
     chats = list(getattr(args, "chats", None) or [])
     backfill_mod.validate_private_mode(private=private, chats=chats)

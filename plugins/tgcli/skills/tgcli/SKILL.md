@@ -5,8 +5,11 @@ description: Stateless Telegram CLI for reading dialogs, searching, safe message
 
 # tgcli
 
-`tg` opens the account session, does one operation, and exits. Every flag of a
-command is in `tg COMMAND --help`; this page is what the help does not say.
+`tg` opens the account session, does one operation, and exits. Short reads
+(`dialogs`, `read`, `search`, `message`, `info`, `resolve`) share a connection
+that stays open for five idle minutes, so reads in a row are fast; nothing to
+set up. Every flag of a command is in `tg COMMAND --help`; this page is what
+the help does not say.
 
 ## Rules
 

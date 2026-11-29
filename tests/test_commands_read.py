@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from tests.conftest import ns
+from tgcli.commands.read import fetch_message
+from tgcli.errors import NotFoundError
 from tgcli.messages import message_to_dict
 
 
@@ -108,6 +110,25 @@ def test_message_to_dict_keeps_same_chat_reply_as_bare_id():
     data = message_to_dict(message, entity)
     assert data["reply_to"] == 1244
     assert data["quote_text"] == "same-chat quote"
+
+
+async def test_fetch_message_missing_message_raises_not_found():
+    entity = ns(id=-1001234, title="Channel")
+
+    class FakeTelegram:
+        session = ns(get_entity_rows_by_username=lambda username: None)
+
+        async def get_entity(self, chat):
+            assert chat == "@chan"
+            return entity
+
+        async def get_messages(self, requested_entity, ids):
+            assert requested_entity is entity
+            assert ids == 42
+            return None
+
+    with pytest.raises(NotFoundError, match="message not found: 42"):
+        await fetch_message(FakeTelegram(), "@chan", 42)
 
 
 def test_message_to_dict_exposes_agent_fields():

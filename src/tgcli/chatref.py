@@ -6,12 +6,15 @@ keyed by bare ids, and display names can match several session rows, so reads
 verify negative marked ids and preview commits verify the peer they showed.
 """
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from telethon import utils
 from telethon.tl import types
 
+from tgcli.client import cached_peers, has_username
 from tgcli.errors import PolicyError
+from tgcli.tg_errors import unless_refused
 
 
 def parse(chat: str) -> int | str:
@@ -49,6 +52,58 @@ async def resolve(tg, chat):
         if actual is not None and actual != ref:
             raise ValueError("resolved peer does not match the marked dialog id")
     return entity
+
+
+async def resolve_with[T](
+    tg, chat, fetch: Callable[[Any], Awaitable[tuple[T, Any]]]
+) -> tuple[Any, T]:
+    """Read a chat by its cached peer and take its entity from the reply.
+
+    `fetch(peer)` returns its result and the chat entity Telegram sent with
+    it, or None. A reply that names the chat replaces the lookup `resolve`
+    would send; an empty one, a refusal or a username that moved falls back
+    to `resolve`, so the chat that is read stays the one `resolve` finds.
+    """
+    ref = parse(chat) if isinstance(chat, str) else chat
+    for peer, fits in await _cached_peers(tg, ref):
+        answer, _ = await unless_refused(fetch(peer))
+        if answer is None:
+            continue
+        result, seen = answer
+        if seen is None:
+            entity = await resolve(tg, ref)
+            if await _same_peer(tg, entity, peer):
+                return entity, result
+            return entity, (await fetch(entity))[0]
+        if await _same_peer(tg, seen, peer) and fits(seen):
+            return seen, result
+    entity = await resolve(tg, ref)
+    return entity, (await fetch(entity))[0]
+
+
+async def _cached_peers(tg, ref) -> list[tuple[Any, Callable[[Any], bool]]]:
+    if isinstance(ref, int) or ref.lower() in ("me", "self"):
+        peer, refusal = await unless_refused(tg.get_input_entity(ref))
+        if refusal is not None:
+            return []
+        if isinstance(ref, int) and ref < 0 and await _input_peer_id(tg, peer) != ref:
+            return []
+        return [(peer, lambda entity: True)]
+    return [
+        (peer, _with_username(username))
+        for peer, username in cached_peers(tg.session, ref)
+    ]
+
+
+def _with_username(username: str | None) -> Callable[[Any], bool]:
+    if username is None:
+        return lambda entity: True
+    return lambda entity: has_username(entity, username)
+
+
+async def _same_peer(tg, entity, peer) -> bool:
+    actual = marked_peer_id(entity)
+    return actual is not None and actual == await _input_peer_id(tg, peer)
 
 
 async def resolve_input(

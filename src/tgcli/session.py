@@ -10,7 +10,7 @@ from typing import IO
 
 from telethon import TelegramClient, errors as telethon_errors
 
-from tgcli import __version__, cooldown, pace
+from tgcli import __version__, cooldown, keep, pace
 from tgcli.client import Client
 from tgcli.config import Account, validate_role_name
 from tgcli.errors import ConfigError
@@ -126,6 +126,8 @@ def lock_held(session_file: Path) -> bool | None:
     """
     if not session_file.is_file():
         return False
+    if keep.alive(session_file.stem.casefold()):
+        return False
     return lock_file_held(session_file.with_suffix(".lock"))
 
 
@@ -156,6 +158,7 @@ def session_file_lock(
         wait = min(wait, max(remaining_runtime, 0.0))
     deadline = time.monotonic() + wait
     announced = False
+    next_release = quiet_until = 0.0
     handle = session_file.with_suffix(".lock").open("w")
     try:
         while True:
@@ -163,6 +166,12 @@ def session_file_lock(
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError as exc:
+                now = time.monotonic()
+                if now >= next_release:
+                    if keep.release(session_file) and not quiet_until:
+                        quiet_until = now + keep.RELEASE_QUIET_SECONDS
+                        deadline = max(deadline, now + keep.RELEASE_GRACE_SECONDS)
+                    next_release = now + keep.RELEASE_RETRY_SECONDS
                 left = deadline - time.monotonic()
                 if left <= 0:
                     remedy = (
@@ -174,7 +183,7 @@ def session_file_lock(
                         f"session {name!r} is busy (another tg process is using "
                         f"it); {remedy}"
                     ) from exc
-            if not announced:
+            if not announced and time.monotonic() >= quiet_until:
                 note(f"session {name!r} is busy; waiting up to {wait:g}s")
                 announced = True
             time.sleep(min(_BUSY_POLL_SECONDS, left))
@@ -213,9 +222,9 @@ def build_client(path: Path, api_id: int, api_hash: str, **extra) -> Client:
 
 
 def _make_client(
-    path: Path, account: Account, *, mutation_safe: bool = False
+    path: Path, account: Account, *, mutation_safe: bool = False, updates: bool = False
 ) -> TelegramClient:
-    extra = {"receive_updates": False, **(_NO_RESEND if mutation_safe else {})}
+    extra = {"receive_updates": updates, **(_NO_RESEND if mutation_safe else {})}
     tg = build_client(path, account.api_id, account.api_hash, **extra)
     tg._cooldown_path = cooldown.cooldown_path(path.stem)
     return tg
@@ -225,18 +234,19 @@ _held: dict[Path, TelegramClient] = {}
 
 
 @asynccontextmanager
-async def hold(account: Account, *, role: str | None = None):
+async def hold(account: Account, *, role: str | None = None, updates: bool = False):
     """Keep one session connected for the life of the block.
 
     Every `client()` for the same session file inside it gets this client
     instead of opening, locking and connecting the file again. The lock is held
     for the whole block, so other `tg` processes on that file wait or fail as
-    they would against any long command.
+    they would against any long command. With ``updates`` the client takes
+    the updates Telegram pushes, for a listener (ADR-0134).
     """
     path = session_path(account, role)
     if path in _held:
         raise ConfigError(f"session {session_label(account, role)!r} is already held")
-    async with client(account, role=role) as tg:
+    async with client(account, role=role, updates=updates) as tg:
         _held[path] = tg
         try:
             yield tg
@@ -281,6 +291,7 @@ async def client(
     *,
     mutation_safe: bool = False,
     role: str | None = None,
+    updates: bool = False,
 ):
     path = session_path(account, role)
     label = session_label(account, role)
@@ -296,7 +307,11 @@ async def client(
     ensure_state_dir("sessions")
     with session_file_lock(path, label=label, wait=BUSY_WAIT_SECONDS):
         create_private(path)
-        tg = _make_client(path, account, mutation_safe=mutation_safe)
+        tg = (
+            _make_client(path, account, mutation_safe=mutation_safe, updates=True)
+            if updates
+            else _make_client(path, account, mutation_safe=mutation_safe)
+        )
         restrict_file(path)
         try:
             await tg.connect()

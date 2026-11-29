@@ -9,7 +9,7 @@ from pathlib import Path
 
 from telethon.tl import functions, types
 
-from tgcli import chatref, confirm, formatting, safety
+from tgcli import chatref, confirm, markup, safety
 from tgcli.errors import NotFoundError, PolicyError
 from tgcli.messages import body_text, message_to_dict
 
@@ -85,7 +85,7 @@ async def prepare(
         file_size, file_sha256 = None, None
         body = text
 
-    formatting.render(body, fmt)
+    markup.render(body, fmt)
     entity = await _entity(tg, chat)
     payload = {
         "kind": "send",
@@ -222,7 +222,7 @@ async def commit(tg, preview_id: str, payload: dict) -> dict:
         tg, payload["chat"], expected_peer_id=payload.get("to_peer_id")
     )
     random_id = payload["random_id"]
-    message, entities = formatting.render(payload["text"], payload.get("format", "md"))
+    message, entities = markup.render(payload["text"], payload.get("format", "md"))
     common = {
         "peer": peer,
         "message": message,

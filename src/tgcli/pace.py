@@ -12,8 +12,6 @@ import asyncio
 import time
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 
-from tgcli.tg_errors import FLOOD_ERRORS
-
 FLOOD_SLEEP_THRESHOLD = 30
 FLOOD_MAX_RETRIES = 2
 
@@ -66,6 +64,8 @@ class Pace:
         A second flood, or one past the threshold or the `--max-runtime`
         cap, propagates unchanged.
         """
+        from tgcli.tg_errors import FLOOD_ERRORS
+
         await self.wait()
         try:
             return await send()
