@@ -22,11 +22,12 @@ import contextlib
 import io
 import json
 import tempfile
+import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from hypothesis import settings, strategies as st
+from hypothesis import seed, settings, strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule
 from telethon import errors as telethon_errors, utils
 from telethon.tl import types
@@ -469,7 +470,18 @@ class ArchiveCompletenessMachine(RuleBasedStateMachine):
         self.directory.cleanup()
 
 
-ArchiveCompletenessMachine.TestCase.settings = settings(
-    max_examples=200, stateful_step_count=12, derandomize=True, deadline=None
-)
-test_archive_completeness = ArchiveCompletenessMachine.TestCase
+def _shard(number: int) -> type[unittest.TestCase]:
+    """One of four fixed-seed quarters of the 200 examples, so CI can run
+    them on different workers at once."""
+    machine = seed(number)(
+        type(f"ArchiveCompletenessShard{number}", (ArchiveCompletenessMachine,), {})
+    )
+    case = machine.TestCase
+    case.settings = settings(max_examples=50, stateful_step_count=12, deadline=None)
+    return case
+
+
+test_archive_completeness_1 = _shard(1)
+test_archive_completeness_2 = _shard(2)
+test_archive_completeness_3 = _shard(3)
+test_archive_completeness_4 = _shard(4)
