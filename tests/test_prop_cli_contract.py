@@ -225,6 +225,10 @@ def test_any_failure_is_one_envelope_its_exit_code_and_one_journal_row(
     assert MARKER not in journal_text
 
 
+def _refuse(args, spec):
+    raise errors.PolicyError("the generated command was not run")
+
+
 def _leaves(parser, path=()):
     subparsers = [
         action
@@ -269,13 +273,14 @@ def argvs(draw):
 def test_any_argv_ends_in_a_contract_exit_code(argv, monkeypatch, capsys):
     """The parser contract, `-hi`, ADR-0053 and #342, over generated argv.
 
-    The command body is replaced, because a generated `tg run` or `tg setup`
-    must not run: this is parsing and preflight only. Whatever argv holds,
-    the run ends in a documented exit code; exits 0 with text on stdout only
-    for an exact help token or a parsed command; journals one row exactly when
-    a command was parsed; never prints a traceback; and never echoes a phone.
+    The command body is replaced by a refusal, because a generated `tg run`
+    or `tg setup` must not run: this is parsing and preflight only. Whatever
+    argv holds, the run ends in a documented exit code; exits 0 only for an
+    exact help token; journals one row exactly when a command was parsed;
+    owes `--json` its one document; never prints a traceback; and never
+    echoes a phone.
     """
-    monkeypatch.setattr(cli, "_execute", lambda args, spec: ({}, []))
+    monkeypatch.setattr(cli, "_execute", _refuse)
     _fresh(capsys)
 
     exit_code = main(list(argv))
@@ -292,11 +297,11 @@ def test_any_argv_ends_in_a_contract_exit_code(argv, monkeypatch, capsys):
         (row,) = rows
         assert set(row) <= JOURNAL_KEYS
         assert row["command"] in registry.COMMANDS
-        assert row["exit_code"] == exit_code
-        assert (row.get("error") is None) == (exit_code == 0)
-        if "--json" in argv and registry.COMMANDS[row["command"]].emit == "rows":
+        assert row["exit_code"] == exit_code != 0
+        assert row["error"] in {"BLOCKED", "CONFIG", "USAGE", "RUNTIME"}
+        if "--json" in argv:
             assert out.count("\n") == 1
-            assert ("error" in json.loads(out)) == (exit_code != 0)
+            assert json.loads(out)["error"]["code"] == row["error"]
     elif exit_code == 0:
         assert cli.HELP_TOKENS.intersection(argv)
     else:
@@ -335,7 +340,7 @@ def test_a_usage_error_found_after_parsing_is_still_one_json_document(
     argv, json_first, monkeypatch, capsys
 ):
     """CONTRACT §4: misuse found once `--json` is known owes its envelope."""
-    monkeypatch.setattr(cli, "_execute", lambda args, spec: ({}, []))
+    monkeypatch.setattr(cli, "_execute", _refuse)
     _fresh(capsys)
 
     exit_code = main(["--json", *argv] if json_first else [*argv, "--json"])
