@@ -222,9 +222,9 @@ def build_client(path: Path, api_id: int, api_hash: str, **extra) -> Client:
 
 
 def _make_client(
-    path: Path, account: Account, *, mutation_safe: bool = False
+    path: Path, account: Account, *, mutation_safe: bool = False, updates: bool = False
 ) -> TelegramClient:
-    extra = {"receive_updates": False, **(_NO_RESEND if mutation_safe else {})}
+    extra = {"receive_updates": updates, **(_NO_RESEND if mutation_safe else {})}
     tg = build_client(path, account.api_id, account.api_hash, **extra)
     tg._cooldown_path = cooldown.cooldown_path(path.stem)
     return tg
@@ -234,18 +234,19 @@ _held: dict[Path, TelegramClient] = {}
 
 
 @asynccontextmanager
-async def hold(account: Account, *, role: str | None = None):
+async def hold(account: Account, *, role: str | None = None, updates: bool = False):
     """Keep one session connected for the life of the block.
 
     Every `client()` for the same session file inside it gets this client
     instead of opening, locking and connecting the file again. The lock is held
     for the whole block, so other `tg` processes on that file wait or fail as
-    they would against any long command.
+    they would against any long command. With ``updates`` the client takes
+    the updates Telegram pushes, for a listener (ADR-0134).
     """
     path = session_path(account, role)
     if path in _held:
         raise ConfigError(f"session {session_label(account, role)!r} is already held")
-    async with client(account, role=role) as tg:
+    async with client(account, role=role, updates=updates) as tg:
         _held[path] = tg
         try:
             yield tg
@@ -290,6 +291,7 @@ async def client(
     *,
     mutation_safe: bool = False,
     role: str | None = None,
+    updates: bool = False,
 ):
     path = session_path(account, role)
     label = session_label(account, role)
@@ -305,7 +307,11 @@ async def client(
     ensure_state_dir("sessions")
     with session_file_lock(path, label=label, wait=BUSY_WAIT_SECONDS):
         create_private(path)
-        tg = _make_client(path, account, mutation_safe=mutation_safe)
+        tg = (
+            _make_client(path, account, mutation_safe=mutation_safe, updates=True)
+            if updates
+            else _make_client(path, account, mutation_safe=mutation_safe)
+        )
         restrict_file(path)
         try:
             await tg.connect()
