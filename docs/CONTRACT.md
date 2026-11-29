@@ -48,7 +48,10 @@ naming the variable and the accepted values.
 `0` makes each of them open and close its own, like every other command).
 Their stdout, exit code and journal row are the same either way; with a
 shared connection their stderr arrives when the command ends, and the
-journal's `duration_ms` does not include process start.
+journal's `duration_ms` does not include process start. `--timeout` covers the
+wait for a shared connection too. When a caller times out or is interrupted
+while its command runs there, the command stops and its row is `INTERRUPTED`;
+a caller that timed out also writes its own `TIMEOUT` row.
 
 `--session-role NAME` resolves to `sessions/<session>@<NAME>.session` before
 the client opens. Role names use the same charset/length rules as account

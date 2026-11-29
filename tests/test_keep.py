@@ -183,10 +183,27 @@ def test_only_short_reads_go_to_a_keeper(env, monkeypatch, started, argv):
         (["search", "--all", "--", "--account", "other"], (None, None)),
         (["--account"], None),
         (["--max-runtime", "read", "clone", "sync"], None),
+        (["--timeout", "soon", "read", "chat"], None),
     ],
 )
 def test_target_reads_the_session_flags_wherever_they_stand(argv, expected):
-    assert keep.target(argv) == expected
+    found = keep.target(argv)
+    assert (found and (found.account, found.role)) == expected
+
+
+@pytest.mark.parametrize(
+    ("argv", "timeout"),
+    [
+        (["read", "chat"], 60.0),
+        (["--timeout", "5", "read", "chat"], 5.0),
+        (["read", "chat", "--timeout=2.5"], 2.5),
+        (["--timeout", "0", "read", "chat"], None),
+        (["--timeout", "inf", "read", "chat"], None),
+    ],
+)
+def test_target_reads_the_timeout_the_command_will_use(argv, timeout):
+    found = keep.target(argv)
+    assert found is not None and found.timeout == timeout
 
 
 def test_a_keeper_refuses_what_is_not_a_kept_read_for_its_session(

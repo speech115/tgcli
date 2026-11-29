@@ -18,10 +18,12 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import math
 import os
 import socket
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from tgcli.config import Account, load_config, resolve_account, validate_role_name
@@ -30,6 +32,8 @@ from tgcli.state_paths import ensure_state_dir, state_dir
 KEPT = frozenset({"dialogs", "read", "search", "message", "info", "resolve"})
 
 DEFAULT_IDLE_SECONDS = 300
+DEFAULT_TIMEOUT_SECONDS = 60.0
+TIMEOUT_GRACE_SECONDS = 2.0
 SPAWN_WAIT_SECONDS = 20.0
 REPLY_WAIT_SECONDS = 200.0
 RELEASE_GRACE_SECONDS = 15.0
@@ -116,23 +120,34 @@ def _session_busy(session: str, role: str | None) -> bool:
     return _flock_held(state_dir() / "sessions" / f"{stem}.lock")
 
 
+class ReplyTimeout(Exception):
+    """A keeper took the request and did not answer within the wait."""
+
+
 def ask(name: str, payload: dict, wait: float = REPLY_WAIT_SECONDS) -> dict | None:
     """One request to the keeper; None when none answered.
 
     A refused connect (no permission to reach the socket) raises, so the
-    caller does not wait for a keeper it can never talk to.
+    caller does not wait for a keeper it can never talk to. A keeper that
+    took the request and stays silent past `wait` raises `ReplyTimeout`;
+    closing the connection then tells it to stop the request.
     """
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    conn.settimeout(wait)
+    conn.settimeout(min(wait, REPLY_WAIT_SECONDS))
     try:
         conn.connect(str(socket_path(name)))
         conn.sendall(json.dumps(payload).encode() + b"\n")
+        conn.settimeout(wait)
         chunks = []
         while chunk := conn.recv(65536):
             chunks.append(chunk)
         reply = json.loads(b"".join(chunks))
     except PermissionError:
         raise
+    except TimeoutError:
+        if conn.getpeername():
+            raise ReplyTimeout from None
+        return None
     except (OSError, ValueError):
         return None
     finally:
@@ -162,8 +177,18 @@ def _dismiss(name: str) -> None:
         release_path(name).touch()
 
 
-def target(argv: list[str]) -> tuple[str | None, str | None] | None:
-    """The `(account, role)` flags of a kept command, or None for any other."""
+@dataclass(frozen=True)
+class Target:
+    """What `tg` needs from argv before it hands a kept command over."""
+
+    account: str | None
+    role: str | None
+    timeout: float | None
+    json: bool
+
+
+def target(argv: list[str]) -> Target | None:
+    """The session flags of a kept command, or None for any other."""
     head = argv[: argv.index("--")] if "--" in argv else argv
     if _STOP_TOKENS.intersection(head):
         return None
@@ -178,14 +203,21 @@ def target(argv: list[str]) -> tuple[str | None, str | None] | None:
                 if index >= len(head):
                     return None
                 value = head[index]
-            if name in ("--account", "--session-role"):
-                chosen[name] = value
+            chosen[name] = value
         elif command is None and not name.startswith("-"):
             command = name
         index += 1
     if command not in KEPT:
         return None
-    return chosen.get("--account"), chosen.get("--session-role")
+    try:
+        timeout = float(chosen.get("--timeout", DEFAULT_TIMEOUT_SECONDS))
+    except ValueError:
+        return None
+    if not math.isfinite(timeout) or timeout <= 0:
+        timeout = None
+    return Target(
+        chosen.get("--account"), chosen.get("--session-role"), timeout, "--json" in head
+    )
 
 
 def _spawn(alias: str, role: str | None, idle: int):
@@ -206,16 +238,21 @@ def _spawn(alias: str, role: str | None, idle: int):
 
 
 def _start_and_ask(
-    name: str, account: Account, role: str | None, idle: int, payload: dict
+    name: str,
+    account: Account,
+    role: str | None,
+    idle: int,
+    payload: dict,
+    deadline: float | None,
 ) -> dict | None:
     """Ask again under the start guard, starting a keeper when none is alive."""
     ensure_state_dir("keep")
     with (state_dir() / "keep" / f"{name}.spawn").open("w") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
+        _lock_until(guard, deadline)
         keeper = None
-        deadline = time.monotonic() + SPAWN_WAIT_SECONDS
+        spawn_deadline = time.monotonic() + SPAWN_WAIT_SECONDS
         while True:
-            reply = ask(name, payload)
+            reply = ask(name, payload, _left(deadline))
             if reply is not None:
                 return reply
             if keeper is None and not alive(name):
@@ -224,35 +261,86 @@ def _start_and_ask(
                 keeper = _spawn(account.alias, role, idle)
             elif keeper is not None and keeper.poll() is not None:
                 return None
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= spawn_deadline or (deadline is not None and now >= deadline):
                 _dismiss(name)
+                if deadline is not None and now >= deadline:
+                    raise ReplyTimeout
                 return None
             time.sleep(0.02)
 
 
+def _lock_until(guard, deadline: float | None) -> None:
+    while True:
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise ReplyTimeout from None
+            time.sleep(0.02)
+
+
+def _left(deadline: float | None) -> float:
+    if deadline is None:
+        return REPLY_WAIT_SECONDS
+    return max(deadline - time.monotonic(), 0.01) + TIMEOUT_GRACE_SECONDS
+
+
 def try_kept(argv: list[str]) -> int | None:
-    """Run `argv` on a kept connection; None means run it in this process."""
+    """Run `argv` on a kept connection; None means run it in this process.
+
+    The command's `--timeout` covers the wait for the keeper too: past it,
+    `tg` reports TIMEOUT itself and the keeper drops the request.
+    """
+    started = time.monotonic()
     idle = idle_seconds()
     if idle <= 0:
         return None
-    flags = target(argv)
-    if flags is None:
+    found = target(argv)
+    if found is None:
+        return None
+    deadline = None if found.timeout is None else started + found.timeout
+    try:
+        account = resolve_account(load_config(), found.account)
+    except Exception:
         return None
     try:
-        account = resolve_account(load_config(), flags[0])
-        role = flags[1]
-        if role is not None:
-            validate_role_name(role)
-        name = key(account.session, role)
+        if found.role is not None:
+            validate_role_name(found.role)
+        name = key(account.session, found.role)
         payload = {"argv": argv, "env": tgcli_env(), "fingerprint": fingerprint()}
-        reply = ask(name, payload)
+        reply = ask(name, payload, _left(deadline))
         if reply is None:
-            reply = _start_and_ask(name, account, role, idle, payload)
+            reply = _start_and_ask(name, account, found.role, idle, payload, deadline)
+    except ReplyTimeout:
+        return _timed_out(argv, found, account.alias, started)
     except Exception:
         return None
     if reply is None or "exit_code" not in reply:
         return None
     return _emit(reply)
+
+
+def _timed_out(argv: list[str], found: Target, alias: str, started: float) -> int:
+    from tgcli import invocations, output
+    from tgcli.errors import CommandTimeoutError
+    from tgcli.parser import build_parser, command_path
+
+    error = CommandTimeoutError(
+        f"invocation exceeded the --timeout deadline of {found.timeout}s"
+    )
+    output.emit_error(error, as_json=found.json)
+    parser = build_parser()
+    invocations.log_invocation(
+        command=command_path(parser, parser.parse_args(argv)),
+        account=alias,
+        role=found.role,
+        exit_code=error.exit_code,
+        error=error.code,
+        duration_ms=int((time.monotonic() - started) * 1000),
+    )
+    return error.exit_code
 
 
 def _emit(reply: dict) -> int:
