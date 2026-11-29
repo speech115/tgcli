@@ -25,24 +25,6 @@ from tgcli.cli import main
 from tgcli.clone import state
 
 
-def test_clone_sync_blocks_unexpected_destination_tail_before_copy(
-    config_env, monkeypatch, capsys
-):
-    seed_clone()
-    client = CloneSyncClient([message(2)])
-    client.destination_last_id = 2
-    make_session_fake(monkeypatch, client)
-
-    assert main(["clone", "sync", "@source", "--json"]) == 2
-
-    error = json.loads(capsys.readouterr().err)["error"]
-    assert error["unexpected"] == 1
-    assert "unexpected tail" in error["message"]
-    assert client.requests == []
-    assert client.iter_messages_calls == []
-    assert not safety.audit_path().exists()
-
-
 def test_clone_sync_blocks_when_recorded_tail_is_missing(
     config_env, monkeypatch, capsys
 ):

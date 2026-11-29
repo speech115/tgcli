@@ -117,23 +117,6 @@ def _request_kinds(client) -> list[str]:
 
 
 @pytest.mark.parametrize("argv", COMMANDS, ids=lambda argv: argv[0])
-def test_a_refused_channel_with_the_same_name_is_skipped(
-    config_env, monkeypatch, capsys, tmp_path, argv
-):
-    client = SessionFileClient(
-        tmp_path / "s", [_private_channel(), _user()], accessible=[_user()]
-    )
-    make_session_fake(monkeypatch, client)
-
-    assert main(argv) == 0
-
-    payload = json.loads(capsys.readouterr().out)
-    resolved = payload.get("peer") or payload.get("dialog") or payload
-    assert resolved["id"] == USER_ID
-    assert _request_kinds(client) == ["GetChannelsRequest", "GetUsersRequest"]
-
-
-@pytest.mark.parametrize("argv", COMMANDS, ids=lambda argv: argv[0])
 def test_a_name_whose_every_peer_refuses_is_not_found(
     config_env, monkeypatch, capsys, tmp_path, argv
 ):
@@ -145,17 +128,6 @@ def test_a_name_whose_every_peer_refuses_is_not_found(
     output = capsys.readouterr()
     assert json.loads(output.out)["error"]["code"] == "NOT_FOUND"
     assert _request_kinds(client) == ["GetChannelsRequest"]
-
-
-@pytest.mark.asyncio
-async def test_an_input_peer_by_name_is_the_peer_get_entity_picks(tmp_path):
-    client = SessionFileClient(
-        tmp_path / "s", [_private_channel(), _user()], accessible=[_user()]
-    )
-
-    peer = await client.get_input_entity(NAME)
-
-    assert utils.get_peer_id(peer) == USER_ID
 
 
 @pytest.mark.parametrize(

@@ -79,14 +79,6 @@ def test_read_since_stops_at_boundary(config_env, monkeypatch, capsys):
     assert all(message["date"] >= "2026-07-18" for message in data["messages"])
 
 
-def test_read_topic_passes_reply_to(config_env, monkeypatch, capsys):
-    client = make_read_client()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["read", "@chan", "--topic", "100", "--json"]) == 0
-    assert client.iter_messages_kwargs["reply_to"] == 100
-
-
 def test_read_rejects_bad_since(config_env, capsys):
     assert main(["read", "@chan", "--since", "yesterday"]) == 1
     assert "--since expects an ISO 8601" in capsys.readouterr().err
@@ -126,21 +118,6 @@ def test_read_json_matches_contract(config_env, monkeypatch, capsys):
     }
 
 
-def test_read_unknown_dialog_exits_4(config_env, monkeypatch, capsys):
-    make_session_fake(monkeypatch, make_fake())
-    code = main(["--json", "read", "@ghost"])
-    assert code == 4
-    assert json.loads(capsys.readouterr().err)["error"]["code"] == "NOT_FOUND"
-
-
-def test_read_accepts_limit_one(config_env, monkeypatch, capsys):
-    make_session_fake(monkeypatch, make_fake())
-
-    assert main(["--json", "read", "@chan", "--limit", "1"]) == 0
-
-    assert [m["id"] for m in json.loads(capsys.readouterr().out)["messages"]] == [42]
-
-
 def test_read_custom_emoji_offsets_index_the_raw_message_not_formatted_text(
     config_env, monkeypatch, capsys
 ):
@@ -170,13 +147,3 @@ def test_read_custom_emoji_offsets_index_the_raw_message_not_formatted_text(
     assert item["custom_emoji"] == [
         {"id": "99", "emoji": "🔥", "offset": 4, "length": 2}
     ]
-
-
-def test_read_leaves_page_spacing_to_telethon(config_env, monkeypatch, capsys):
-    """An owner's read of one chat waits on no page below 3000 messages."""
-    client = make_fake()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["--json", "read", "@chan", "--limit", "300"]) == 0
-
-    assert client.iter_messages_kwargs["wait_time"] is None

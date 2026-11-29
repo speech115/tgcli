@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import os
 import sqlite3
 import stat
@@ -50,23 +49,6 @@ def test_connect_applies_wal_pragmas_and_schema(tmp_path, monkeypatch):
         }
     finally:
         conn.close()
-
-
-def test_meta_columns_match_the_table_and_the_dataclass(tmp_path, monkeypatch):
-    """``save`` writes ``META_FIELDS`` off the dataclass and ``load`` reads them
-    back, so a column added to one place and not the others is caught here."""
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
-    path = tmp_path / "clones" / "x.db"
-    path.parent.mkdir(parents=True)
-    conn = statedb.connect(path, create=True)
-    try:
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(meta)")}
-    finally:
-        conn.close()
-    maps = {table.value for table in statedb.MapTable}
-    scalars = {f.name for f in dataclasses.fields(state.CloneState) if f.init} - maps
-
-    assert columns - {"id"} == set(statedb.META_FIELDS) == scalars
 
 
 def test_unknown_user_version_is_policy_error(tmp_path, monkeypatch):

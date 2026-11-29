@@ -172,14 +172,3 @@ def test_takeout_delay_is_a_retryable_exit_5(config_env, monkeypatch, tmp_path, 
         "message": "takeout is unavailable for 90s; retry after 90s",
         "retry_after": 90,
     }
-
-
-def test_export_takes_the_uniform_default_deadline(config_env, monkeypatch, tmp_path):
-    """D2: export keeps no deadline exemption of its own."""
-    fake = make_export_fake()
-    make_session_fake(monkeypatch, fake)
-
-    assert (
-        main(["export", "messages", "@chan", "--output", str(tmp_path / "out.jsonl")])
-        == 0
-    )

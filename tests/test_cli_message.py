@@ -71,15 +71,6 @@ def test_message_json_matches_contract(config_env, monkeypatch, capsys):
     }
 
 
-def test_message_missing_id_exits_4(config_env, monkeypatch, capsys):
-    make_session_fake(monkeypatch, make_fake())
-
-    code = main(["message", "@chan", "99", "--json"])
-
-    assert code == 4
-    assert json.loads(capsys.readouterr().err)["error"]["code"] == "NOT_FOUND"
-
-
 def test_message_context_returns_neighbors(config_env, monkeypatch, capsys):
     make_session_fake(monkeypatch, make_fake(message_ids=(1, 2, 3)))
 

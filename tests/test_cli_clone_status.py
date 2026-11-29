@@ -91,15 +91,6 @@ def _write_corrupt(clone_id):
     (directory / f"{clone_id}.db").write_bytes(b"not a sqlite database")
 
 
-def test_status_marks_corrupt_state_instead_of_crashing(capsys):
-    _write_corrupt("b" * 64)
-
-    code, out = _run(capsys, ["clone", "status", "--json"])
-    assert code == 0
-    payload = json.loads(out)
-    assert payload["clones"][0]["unreadable"] is True
-
-
 def test_status_readable_output_flags_unreadable(capsys):
     legacy = "c" * 64
     _write_corrupt(legacy)

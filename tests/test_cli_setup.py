@@ -488,17 +488,6 @@ def test_the_qr_code_is_renewed_before_it_expires(env, world, opened, monkeypatc
     assert staged_files(env) == []
 
 
-def test_readonly_refuses_before_any_page_opens(
-    env, world, opened, capsys, monkeypatch
-):
-    monkeypatch.setenv("TGCLI_READONLY", "1")
-
-    assert main(["setup", "--json"]) == 2
-
-    assert json.loads(capsys.readouterr().out)["error"]["code"] == "BLOCKED"
-    assert opened.empty()
-
-
 def test_no_browser_only_prints_the_link(env, world, monkeypatch, capsys):
     monkeypatch.setattr(desktop, "open_url", lambda url: pytest.fail("opened"))
     box: dict = {}

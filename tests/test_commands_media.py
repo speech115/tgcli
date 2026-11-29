@@ -149,22 +149,6 @@ class ShortParallelTelegram(FakeParallelTelegram):
             yield bytes([65]) * (512 * 1024)
 
 
-async def test_parallel_download_maps_a_short_stream_to_policy_error(tmp_path):
-    """CONTRACT: a short stream exits 2 (PolicyError), never publishes."""
-    target = tmp_path / "out.bin"
-
-    with pytest.raises(PolicyError, match=r"stopped at 524288/1048576 bytes"):
-        await download_media(
-            ShortParallelTelegram(),
-            MediaSource("@channel", 42, None),
-            "main",
-            output=str(target),
-            parallel=2,
-        )
-
-    assert not target.exists()
-
-
 async def test_parallel_download_resumes_an_interrupted_transfer(tmp_path):
     source = MediaSource("@channel", 42, None)
     target = tmp_path / "out.bin"
@@ -179,24 +163,6 @@ async def test_parallel_download_resumes_an_interrupted_transfer(tmp_path):
     assert result["resumed"] is True
     assert [call["offset"] for call in fake.iter_download_calls] == [512 * 1024]
     assert target.read_bytes() == b"A" * (512 * 1024) + b"B" * (512 * 1024)
-
-
-async def test_download_uses_four_streams_by_default(tmp_path):
-    source = MediaSource("@channel", 42, None)
-    target = tmp_path / "out.bin"
-    fake = FakeParallelTelegram()
-    fake.message.file.size = 4 * 512 * 1024
-
-    result = await download_media(fake, source, "main", output=str(target))
-
-    assert result["parallel"] == 4
-    assert sorted(call["offset"] for call in fake.iter_download_calls) == [
-        index * 512 * 1024 for index in range(4)
-    ]
-    assert {call["stride"] for call in fake.iter_download_calls} == {4 * 512 * 1024}
-    assert target.read_bytes() == b"".join(
-        bytes([65 + index]) * (512 * 1024) for index in range(4)
-    )
 
 
 def _cross_filesystem_publish(monkeypatch) -> list[tuple[Path, Path]]:

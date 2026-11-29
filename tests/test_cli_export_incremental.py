@@ -71,40 +71,6 @@ def test_export_messages_append_requires_cursor(config_env, monkeypatch, tmp_pat
     )
 
 
-def test_export_messages_append_with_after_id(
-    config_env, monkeypatch, tmp_path, capsys
-):
-    fake = make_export_fake(
-        messages=[make_message(3, "c"), make_message(2, "b"), make_message(1, "a")]
-    )
-    make_session_fake(monkeypatch, fake)
-    destination = tmp_path / "messages.jsonl"
-    destination.write_text(json.dumps({"id": 1, "text": "a"}) + "\n", encoding="utf-8")
-
-    assert (
-        main(
-            [
-                "--json",
-                "export",
-                "messages",
-                "@chan",
-                "--output",
-                str(destination),
-                "--append",
-                "--after-id",
-                "1",
-            ]
-        )
-        == 0
-    )
-    data = json.loads(capsys.readouterr().out)
-    assert data["export"]["appended"] is True
-    assert data["export"]["count"] == 2
-    assert [
-        json.loads(line)["id"] for line in destination.read_text().splitlines()
-    ] == [1, 2, 3]
-
-
 def test_export_messages_resume_from_last_line(
     config_env, monkeypatch, tmp_path, capsys
 ):

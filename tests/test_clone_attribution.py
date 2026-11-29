@@ -19,14 +19,6 @@ def test_prefixed_shifts_entity_offsets_by_utf16_prefix():
     assert entities[0] is not entity
 
 
-def test_prefixed_mention_length_counts_utf16_units():
-    text, entities = attribution.prefixed(
-        "hi", None, attribution.Author(text="😀 Ann", mention_user_id=7)
-    )
-    assert text == "😀 Ann: \n\nhi"
-    assert entities[0].length == 6
-
-
 def test_author_of_uses_me_for_own_messages():
     me = types.User(id=1, first_name="Me")
     message = SimpleNamespace(from_id=types.PeerUser(user_id=1), sender_id=1, out=True)

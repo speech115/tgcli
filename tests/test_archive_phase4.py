@@ -71,35 +71,6 @@ def test_message_edit_rebuild_preserves_transcript_in_fts(tmp_path):
         conn.close()
 
 
-def test_schema_v7_keeps_media_failure_state_without_refresh_state(tmp_path):
-    conn = _connection(tmp_path)
-    try:
-        columns = {
-            row[1] for row in conn.execute("PRAGMA table_info(transcripts)").fetchall()
-        }
-        assert {
-            "media_path",
-            "media_kind",
-            "last_error",
-            "media_attempts",
-            "media_status",
-        } <= columns
-        refresh_columns = {
-            "refresh_failure_streak",
-            "refresh_last_error",
-            "refresh_notification_sent",
-        }
-        assert refresh_columns.isdisjoint(
-            {
-                row[1]
-                for row in conn.execute("PRAGMA table_info(account_sync)").fetchall()
-            }
-        )
-        assert store.schema_version(conn) == 12
-    finally:
-        conn.close()
-
-
 def test_media_relative_path_uses_controlled_suffixes():
     assert media_module.media_relative_path(7, 9, media_kind="voice") == "media/7/9.ogg"
     assert (

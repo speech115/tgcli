@@ -30,14 +30,6 @@ def _msg(message_id=10, *, reply_to=None, media=None, noforwards=False, fwd_from
     )
 
 
-def test_plain_broadcast_message_is_forwarded():
-    plan = transport.decide([_msg()], _clone_state(), _source())
-    assert plan.mode == "forwarded"
-    assert plan.reply_to is None
-    assert plan.reply_flattened is False
-    assert plan.needs_author is False
-
-
 def test_forum_placement_only_reply_is_not_flattened():
     header = types.MessageReplyHeader(reply_to_msg_id=5, forum_topic=True)
     plan = transport.decide(

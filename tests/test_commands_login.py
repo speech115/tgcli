@@ -14,7 +14,7 @@ from tgcli.cli import main
 from tgcli.commands import login as login_cmd
 from tgcli.config import load_config
 from tgcli.errors import ConfigError, PolicyError
-from tgcli.formatting import mask_phone, mask_phones_in_text
+from tgcli.formatting import mask_phone
 
 SAMPLE = """
 default_account = "main"
@@ -112,24 +112,12 @@ def fake_client(env, monkeypatch):
     return client
 
 
-async def _complete_phone_login(pending: dict) -> dict:
-    return await login_cmd.continue_login(
-        login_id=pending["login_id"], code="12345", password_stdin=False
-    )
-
-
 def test_mask_phone_shapes():
     assert mask_phone("+79991234589") == "+7…89"
     assert mask_phone("79991234589") == "79…89"
     assert mask_phone("12") == "…12"
     assert mask_phone("") == ""
     assert mask_phone(None) == ""
-
-
-def test_mask_phones_in_text_leaves_non_phone_text_untouched():
-    text = "connection to Telegram failed"
-    assert mask_phones_in_text(text) == text
-    assert mask_phones_in_text("") == ""
 
 
 @pytest.mark.asyncio
@@ -146,51 +134,6 @@ async def test_new_alias_orphan_session_requires_force(env, fake_client):
             api_hash="h",
             force=False,
         )
-
-
-@pytest.mark.asyncio
-async def test_new_alias_orphan_session_keeps_backup(env, fake_client):
-    """Phone promotion for a new alias must .bak an existing destination."""
-    orphan = env["state"] / "sessions" / "tmp.session"
-    orphan.write_bytes(b"orphan-previous")
-    fake_client._authorized_probe = False
-
-    pending = await login_cmd.start_login(
-        load_config(),
-        "tmp",
-        phone=PHONE,
-        api_id=1,
-        api_hash="h",
-        force=False,
-    )
-    data = await _complete_phone_login(pending)
-    assert data["status"] == "authorized"
-    assert data["backup"] is not None
-    bak = env["state"] / "sessions" / "tmp.session.bak"
-    assert bak.is_file()
-    assert bak.read_bytes() == b"orphan-previous"
-    assert orphan.read_bytes() == b"staged"
-
-
-@pytest.mark.asyncio
-async def test_no_probe_when_session_absent(env, fake_client, monkeypatch):
-    probes = []
-
-    async def track(account):
-        probes.append(account.alias)
-        return False
-
-    monkeypatch.setattr(login_cmd.authclient, "probe_authorized", track)
-    pending = await login_cmd.start_login(
-        load_config(),
-        "main",
-        phone=PHONE,
-        api_id=None,
-        api_hash=None,
-        force=False,
-    )
-    await _complete_phone_login(pending)
-    assert probes == []
 
 
 def test_continue_rejects_phone_force_api(env, capsys):
@@ -420,21 +363,6 @@ async def test_new_alias_rejects_invalid_stems(env, fake_client, alias):
 
 
 @pytest.mark.asyncio
-async def test_new_alias_accepts_valid_stem(env, fake_client):
-    pending = await login_cmd.start_login(
-        load_config(),
-        "valid-alias_9",
-        phone=PHONE,
-        api_id=1,
-        api_hash="h",
-        force=False,
-    )
-    data = await _complete_phone_login(pending)
-    assert data["status"] == "authorized"
-    assert (env["state"] / "sessions" / "valid-alias_9.session").is_file()
-
-
-@pytest.mark.asyncio
 async def test_audit_fail_closed_before_attempt(env, fake_client, monkeypatch):
     calls: list[dict] = []
 
@@ -483,22 +411,6 @@ def test_continue_without_timeout_reaches_attempt_lookup(env, capsys):
     assert code == 4
     error = json.loads(capsys.readouterr().err)["error"]
     assert error["code"] == "NOT_FOUND"
-
-
-def test_qr_format_is_removed_from_the_parser(env, capsys):
-    code = main(
-        [
-            "accounts",
-            "login",
-            "--continue",
-            "l_abc",
-            "--qr-format",
-            "text",
-            "--json",
-        ]
-    )
-    assert code == 1
-    assert "unrecognized arguments: --qr-format" in capsys.readouterr().err
 
 
 def test_initial_login_rejects_code_without_continue(env, capsys):

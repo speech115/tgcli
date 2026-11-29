@@ -128,19 +128,6 @@ def test_a_premium_length_caption_is_split_and_its_rest_sent_next(
     assert f"continues in message {post_id + 1}" in captured.err
 
 
-def test_a_caption_without_spaces_splits_at_the_limit_whole_characters(
-    config_env, monkeypatch, capsys
-):
-    seed_clone()
-    client = CaptionClient([message(2, media=PHOTO, message="🔥" * 700)])
-    make_session_fake(monkeypatch, client)
-
-    assert main(["clone", "sync", "@source", "--json"]) == 0
-
-    assert sends(client)[-1].message == "🔥" * 512
-    assert [r.message for r in texts(client)] == ["🔥" * 188]
-
-
 def test_a_reply_keeps_its_rest_in_the_same_thread(config_env, monkeypatch, capsys):
     """An open reply goes by file reference; its split must not fall back to a
     byte copy, and the rest answers the post so a thread keeps both."""

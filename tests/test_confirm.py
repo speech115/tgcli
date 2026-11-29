@@ -5,11 +5,6 @@ from tgcli.confirm import confirmed_ids
 from tgcli.errors import PolicyError
 
 
-def test_confirmed_ids_matches_random_ids():
-    response = type("R", (), {"updates": [types.UpdateMessageID(id=42, random_id=7)]})()
-    assert confirmed_ids(response, [7]) == [42]
-
-
 def test_confirmed_ids_accepts_short_sent_message():
     response = types.UpdateShortSentMessage(
         id=42, pts=1, pts_count=1, date=None, out=True

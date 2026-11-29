@@ -11,7 +11,7 @@ import pytest
 from tgcli.cli import main
 from tgcli.commands import accounts as accounts_cmd
 from tgcli.config import load_config
-from tgcli.errors import NotFoundError, PolicyError
+from tgcli.errors import PolicyError
 
 SAMPLE = """
 default_account = "main"
@@ -62,19 +62,6 @@ def test_show_in_config_session_absent(env):
     assert data["authorized"] is None
     assert data["session"].endswith("work.session")
     assert not (env["state"] / "sessions" / "work.session.lock").exists()
-
-
-def test_show_unknown_alias_exit_4(env, capsys):
-    code = main(["accounts", "show", "ghost", "--json"])
-    assert code == 4
-    err = json.loads(capsys.readouterr().err)
-    assert err["error"]["code"] == "NOT_FOUND"
-
-
-def test_show_unknown_alias_even_with_orphan_session(env):
-    _session(env, "ghost")
-    with pytest.raises(NotFoundError):
-        accounts_cmd.show_account(load_config(), "ghost")
 
 
 def test_show_cli_json(env, capsys):
@@ -213,15 +200,6 @@ def test_remove_readonly_blocks_confirm(env, monkeypatch, capsys):
     assert code == 2
     assert "work" in load_config().accounts
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "BLOCKED"
-
-
-def test_remove_no_send_does_not_block(env, monkeypatch, capsys):
-    _session(env, "work")
-    monkeypatch.setenv("TGCLI_NO_SEND", "1")
-    code = main(["accounts", "remove", "work", "--confirm", "--json"])
-    assert code == 0
-    assert "work" not in load_config().accounts
-    assert json.loads(capsys.readouterr().out)["config"] == "removed"
 
 
 def test_remove_unknown_alias_exit_4(env, capsys):

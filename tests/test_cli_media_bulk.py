@@ -15,7 +15,7 @@ from tests.fakes.media import (
 from tgcli import session
 from tgcli.cli import main
 from tgcli.commands import media as media_cmd
-from tgcli.errors import ConfigError, NotFoundError
+from tgcli.errors import ConfigError
 
 SAMPLE = """
 default_account = "main"
@@ -80,29 +80,6 @@ def test_media_download_missing_explicit_id_continues_with_filters(
     assert downloaded == [11]
     assert [item["message_id"] for item in data["items"]] == [11]
     assert data["failed"] == [{"message_id": 10, "error": "message not found: 10"}]
-
-
-def _bulk_download_fake(tmp_path, missing=()):
-    async def fake_download(tg, source, account_alias, **kwargs):
-        if source.message_id in missing:
-            raise NotFoundError("missing")
-        path = tmp_path / f"{source.message_id}.bin"
-        path.write_bytes(b"x")
-        return {
-            "source": f"@chan:{source.message_id}",
-            "path": str(path),
-            "bytes": 1,
-            "resumed": False,
-            "parallel": 1,
-        }
-
-    return fake_download
-
-
-async def _fake_resolve(tg, source, account_alias):
-    return ns(id=5), media_cmd._DownloadTarget(
-        media=None, filename=f"{source.message_id}.bin", size=None
-    )
 
 
 def test_media_download_rejects_over_100_ids(config_env, monkeypatch):
@@ -335,6 +312,70 @@ class _BytesClient(FakeClient):
 
     async def iter_download(self, media, *, offset=0, request_size=None, **kwargs):
         yield self._payloads[id(media)][offset:]
+
+
+class _FailingClient(FakeClient):
+    """Streams b"one"; the `failing` media fails the way `failure` says."""
+
+    def __init__(self, failure, failing, **kwargs):
+        super().__init__(**kwargs)
+        self._failure = failure
+        self._failing = failing
+        self._lookups = 0
+
+    async def get_messages(self, entity, ids=None, limit=None, reply_to=None):
+        if self._failure == "vanished" and ids == 11:
+            self._lookups += 1
+            if self._lookups > 1:
+                return None
+        return await super().get_messages(entity, ids, limit, reply_to)
+
+    async def iter_download(self, media, *, offset=0, request_size=None, **kwargs):
+        if media is self._failing:
+            if self._failure == "short":
+                yield b"o"
+                return
+            raise self._failure
+        yield b"one"[offset:]
+
+
+@pytest.mark.parametrize(
+    ("failure", "exit_code", "downloaded", "error"),
+    [
+        ("missing", 4, [10, 12], "downloadable media not found: 11"),
+        ("vanished", 4, [10, 12], "not found"),
+        ("short", 2, [10], "stopped at 1/3 bytes"),
+        (
+            telethon_errors.FloodWaitError(request=None, capture=7),
+            5,
+            [10],
+            "A wait of 7 seconds is required",
+        ),
+        (ConnectionError("link down"), 1, [10], "link down"),
+    ],
+)
+def test_media_download_bulk_reports_each_failure_and_keeps_successes(
+    config_env, monkeypatch, tmp_path, capsys, failure, exit_code, downloaded, error
+):
+    """A missing or vanished message is skipped; any other failure stops the batch."""
+    messages = [
+        media_message(n, "document", filename=f"{n}.bin", size=3)
+        for n in (10, 11, 12)
+        if not (failure == "missing" and n == 11)
+    ]
+    failing = next((m.media for m in messages if m.id == 11), None)
+    client = _FailingClient(
+        failure, failing, messages=messages, entities={"@chan": ns(id=5, title="C")}
+    )
+    make_session_fake(monkeypatch, client)
+
+    argv = ["--json", "media", "download", "@chan", "--message-ids", "10,11,12"]
+    assert main([*argv, "--output", str(tmp_path)]) == exit_code
+    data = json.loads(capsys.readouterr().out)
+    assert [item["message_id"] for item in data["items"]] == downloaded
+    assert [entry["message_id"] for entry in data["failed"]] == [11]
+    assert error in data["failed"][0]["error"]
+    assert not (tmp_path / "11-11.bin").exists()
 
 
 def test_media_download_bulk_keeps_two_files_with_the_same_name(

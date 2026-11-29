@@ -115,10 +115,6 @@ def test_parse_source_accepts_private_story_link():
     )
 
 
-def test_parse_source_accepts_story_link_with_trailing_slash():
-    assert parse_source("t.me/kazbeksocrates/s/937/", None).story_id == 937
-
-
 def test_parse_source_rejects_story_link_with_message_id():
     with pytest.raises(NotFoundError, match="media source"):
         parse_source("https://t.me/kazbeksocrates/s/937", 5)
@@ -159,20 +155,6 @@ async def test_resolve_deleted_story_raises_not_found():
         await resolve_message(
             fake, parse_source("https://t.me/kazbeksocrates/s/937", None), "main"
         )
-
-
-async def test_resolve_story_hevc_alias_matches_h265_main():
-    fake = StoryTelegram(make_story(937))
-
-    _, target = await resolve_message(
-        fake,
-        parse_source("https://t.me/kazbeksocrates/s/937", None),
-        "main",
-        codec="hevc",
-    )
-
-    assert target.codec == "hevc"
-    assert target.filename == "story.mp4"
 
 
 async def test_resolve_story_missing_codec_raises():

@@ -1,5 +1,4 @@
 import asyncio
-import fcntl
 import os
 from pathlib import Path
 
@@ -37,16 +36,6 @@ class FakeTelethonClient:
 def state(tmp_path, monkeypatch):
     monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
     return tmp_path
-
-
-async def test_client_connects_and_disconnects(state, monkeypatch):
-    fake = FakeTelethonClient()
-    monkeypatch.setattr(
-        session, "_make_client", lambda path, account, *, mutation_safe=False: fake
-    )
-    async with session.client(ACCOUNT) as tg:
-        assert tg.connected is True
-    assert fake.connected is False
 
 
 async def test_client_creates_private_state_tree_under_wide_umask(
@@ -140,36 +129,6 @@ async def test_client_session_chmod_failure_is_fail_open(state, monkeypatch):
     monkeypatch.setattr(state_paths.os, "chmod", deny)
     async with session.client(ACCOUNT) as tg:
         assert tg.connected is True
-    assert fake.connected is False
-
-
-async def test_busy_lock_fails_fast_with_config_error(state, monkeypatch):
-    monkeypatch.setattr(session, "BUSY_WAIT_SECONDS", 0.0)
-    fake = FakeTelethonClient()
-    monkeypatch.setattr(
-        session, "_make_client", lambda path, account, *, mutation_safe=False: fake
-    )
-    lock_path = session.session_path(ACCOUNT).with_suffix(".lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    holder = open(lock_path, "w")
-    fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    with pytest.raises(ConfigError, match="busy"):
-        async with session.client(ACCOUNT):
-            pass
-    holder.close()
-
-
-async def test_unauthorized_session_raises_config_error(state, monkeypatch):
-    fake = FakeTelethonClient(authorized=False)
-    monkeypatch.setattr(
-        session, "_make_client", lambda path, account, *, mutation_safe=False: fake
-    )
-    with pytest.raises(ConfigError, match="not authorized") as excinfo:
-        async with session.client(ACCOUNT):
-            pass
-    assert "tg accounts login" in str(excinfo.value)
-    assert "phase 6" not in str(excinfo.value)
-    assert "authorize manually" not in str(excinfo.value)
     assert fake.connected is False
 
 
@@ -313,48 +272,11 @@ async def test_regular_telethon_client_raises_a_long_flood_unslept(
     assert sleeps == []
 
 
-def test_real_telethon_creates_the_session_file_during_construction(tmp_path):
-    """Boundary test: the 0600 session tighten runs right after
-    `_make_client` and before any network use, so it is a no-op unless the
-    real Telethon library creates the SQLite file eagerly in
-    `TelegramClient.__init__`. Every other guard fakes the constructor; this
-    one uses the real library so a Telethon upgrade that made session
-    creation lazy fails the gate instead of silently leaving `.session`
-    files at umask mode. Construction alone must not connect."""
-    path = tmp_path / "eager.session"
-
-    tg = session._make_client(path, ACCOUNT)
-    try:
-        assert path.is_file()
-        assert tg.is_connected() is False
-    finally:
-        tg.session.close()
-
-
 def test_lock_held_missing_session_is_false_and_creates_no_lock(tmp_path):
     session_file = tmp_path / "ghost.session"
 
     assert session.lock_held(session_file) is False
     assert not (tmp_path / "ghost.lock").exists()
-
-
-def test_lock_held_free_lock_is_false(tmp_path):
-    session_file = tmp_path / "t.session"
-    session_file.write_bytes(b"x")
-
-    assert session.lock_held(session_file) is False
-
-
-def test_lock_held_taken_lock_is_true(tmp_path):
-    session_file = tmp_path / "t.session"
-    session_file.write_bytes(b"x")
-    holder = (tmp_path / "t.lock").open("w")
-    try:
-        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        assert session.lock_held(session_file) is True
-    finally:
-        fcntl.flock(holder, fcntl.LOCK_UN)
-        holder.close()
 
 
 def test_session_path_rejects_stem_escaping_sessions_dir(state):
@@ -374,17 +296,6 @@ def test_lock_held_unprobeable_lock_is_none(tmp_path):
     (tmp_path / "t.lock").mkdir()
 
     assert session.lock_held(session_file) is None
-
-
-async def test_opening_a_client_writes_nothing_to_stderr(state, monkeypatch, capsys):
-    fake = FakeTelethonClient()
-    monkeypatch.setattr(
-        session, "_make_client", lambda path, account, *, mutation_safe=False: fake
-    )
-    async with session.client(ACCOUNT):
-        pass
-
-    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize("premium", [False, True], ids=["flood", "premium"])

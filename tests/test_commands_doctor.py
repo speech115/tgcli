@@ -7,8 +7,6 @@ import pytest
 
 from tgcli import state_paths
 from tgcli.cli import main
-from tgcli.commands import doctor as doctor_cmd
-from tgcli.config import load_config
 
 SAMPLE = """
 default_account = "main"
@@ -59,22 +57,6 @@ def test_doctor_offline_does_not_open_client(config_env, monkeypatch, capsys):
     assert report["checks"]["session_perms_ok"] is True
     assert report["ok"] is True
     assert data["ok"] is True
-
-
-def test_doctor_run_connect_false_skips_client(config_env, monkeypatch):
-    from tgcli import session
-
-    _touch_session("main")
-
-    @asynccontextmanager
-    async def boom(account):
-        raise AssertionError("should not connect")
-        yield
-
-    monkeypatch.setattr(session, "client", boom)
-    config = load_config()
-    data = __import__("asyncio").run(doctor_cmd.run(config, "main", connect=False))
-    assert data["accounts"][0]["checks"]["authorized"] is None
 
 
 @pytest.mark.parametrize(

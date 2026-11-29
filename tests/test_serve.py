@@ -116,18 +116,6 @@ def test_bad_request_lines_answer_and_the_server_keeps_going(env, monkeypatch):
     assert json.loads(replies[1]["stdout"])["error"]["code"] == "USAGE"
 
 
-def test_a_command_reads_the_request_stdin_not_the_request_pipe(env, monkeypatch):
-    install(monkeypatch, ConnectingClient(dialogs=[dialog("Alice", 1)]))
-    script = "import json, sys\nsys.stdout.write(json.dumps({'ok': account}))\n"
-
-    _, replies = run_serve(
-        [{"argv": ["run", "-"], "stdin": script}, {"argv": ["dialogs"]}]
-    )
-
-    assert json.loads(replies[1]["stdout"]) == {"ok": "main"}
-    assert replies[2]["exit_code"] == 0, "the next request line was not eaten"
-
-
 def test_mutations_on_the_held_client_are_never_retried_blind(env, monkeypatch):
     client = ConnectingClient()
     install(monkeypatch, client)

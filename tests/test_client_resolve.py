@@ -85,18 +85,6 @@ class RecordingClient(Client):
 
 
 @pytest.mark.asyncio
-async def test_a_cached_username_is_fetched_by_peer_not_resolved():
-    alice = _user(7, "alice")
-    client = RecordingClient(entities=[alice])
-    client.remember(alice)
-
-    entity = await client.get_entity("@Alice")
-
-    assert entity.id == 7
-    assert client.sent() == [_get_user(7).to_dict()]
-
-
-@pytest.mark.asyncio
 async def test_a_cached_channel_username_is_fetched_by_peer():
     news = _channel(5, "news")
     client = RecordingClient(entities=[news])

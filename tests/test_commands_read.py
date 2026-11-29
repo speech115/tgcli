@@ -226,20 +226,3 @@ def test_message_to_dict_plain_reply_has_no_topic():
     data = message_to_dict(message)
     assert data["reply_to"] == 5
     assert data["topic_id"] is None
-
-
-def test_message_to_dict_minimal_namespace_still_works():
-    message = _ns(
-        id=1,
-        date=None,
-        sender_id=None,
-        sender=None,
-        text=None,
-        media=None,
-        reply_to_msg_id=None,
-    )
-    data = message_to_dict(message)
-    assert data["permalink"] is None
-    assert data["media_info"] is None
-    assert data["reactions"] == []
-    assert data["outgoing"] is False

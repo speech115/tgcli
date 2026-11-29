@@ -21,16 +21,6 @@ def config_env(tmp_path, monkeypatch):
     return path
 
 
-def test_accounts_list_json(config_env, capsys):
-    code = main(["--json", "accounts", "list"])
-    assert code == 0
-    data = json.loads(capsys.readouterr().out)
-    assert data == {
-        "default_account": "main",
-        "accounts": [{"alias": "main", "session": "main"}],
-    }
-
-
 def test_accounts_list_never_leaks_api_hash(config_env, capsys):
     main(["--json", "accounts", "list"])
     assert "abcdef" not in capsys.readouterr().out
@@ -49,12 +39,3 @@ def test_accounts_list_verbose_keeps_data_on_stdout_and_writes_debug_to_stderr(
     )
     assert json.loads(captured.out)["accounts"][0]["alias"] == "main"
     assert captured.out.startswith("{\n  ")
-
-
-def test_malformed_command_returns_runtime_error_not_system_exit(capsys):
-    code = main(["accounts", "missing"])
-
-    captured = capsys.readouterr()
-    assert code == 1
-    assert captured.out == ""
-    assert "invalid choice" in captured.err

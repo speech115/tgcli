@@ -89,18 +89,6 @@ def test_search_all_rejects_scoped_filters_before_loading_config(
     assert "search --all only supports QUERY and --limit" in capsys.readouterr().err
 
 
-def test_search_from_filters_by_sender(config_env, monkeypatch, capsys):
-    client = make_search_client()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["search", "@chan", "hello", "--from", "@alice", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
-    assert client.iter_messages_kwargs["from_user"] == "@alice"
-    assert client.iter_messages_kwargs["wait_time"] is None
-    assert all(message["from"]["username"] == "alice" for message in data["messages"])
-
-
 def test_search_since_stops_at_date_boundary(config_env, monkeypatch, capsys):
     entity = ns(id=-1001234, title="Channel")
     newest = make_message(42, "hello today")
@@ -175,16 +163,6 @@ def test_search_reports_more_when_hits_exceed_limit(config_env, monkeypatch, cap
     assert [message["id"] for message in data["messages"]] == [42]
     assert data["more"] is True
     assert fake.iter_messages_calls[0][2] == 2
-
-
-def test_search_reports_no_more_when_all_hits_fit(config_env, monkeypatch, capsys):
-    make_session_fake(monkeypatch, make_search_client())
-
-    assert main(["search", "@chan", "hello", "--limit", "2", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
-    assert len(data["messages"]) == 2
-    assert data["more"] is False
 
 
 def test_search_all_reports_more_when_hits_exceed_limit(

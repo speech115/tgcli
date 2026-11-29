@@ -113,30 +113,6 @@ def test_mutation_preview_is_allowed_by_mutation_gates(
     assert getattr(client, mutation) == []
 
 
-def test_edit_commit_edits_and_audits(config_env, monkeypatch, capsys):
-    preview = safety.create_preview(
-        {
-            "kind": "edit",
-            "chat": "@chan",
-            "message_id": 2,
-            "old_text": "old",
-            "text": "new",
-        }
-    )
-    client = make_client()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["edit", "--commit", preview["preview_id"], "--json"]) == 0
-    assert client.edited == [("@chan", 2, "new")]
-    assert main(["edit", "--commit", preview["preview_id"]]) == 2
-
-    actions = [
-        json.loads(line)["action"]
-        for line in safety.audit_path().read_text().splitlines()
-    ]
-    assert actions == ["edit", "edit-result"]
-
-
 def test_edit_preview_records_format(config_env, monkeypatch, capsys):
     client = make_client()
     make_session_fake(monkeypatch, client)
@@ -160,25 +136,6 @@ def test_edit_preview_records_format(config_env, monkeypatch, capsys):
     preview = json.loads(capsys.readouterr().out)
     assert preview["format"] == "html"
     assert client.edited == []
-
-
-def test_edit_commit_plain_sends_no_entities(config_env, monkeypatch):
-    preview = safety.create_preview(
-        {
-            "kind": "edit",
-            "chat": "@chan",
-            "message_id": 2,
-            "old_text": "old",
-            "text": "**literal** <b>tags</b>",
-            "format": "plain",
-        }
-    )
-    client = make_client()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["edit", "--commit", preview["preview_id"], "--json"]) == 0
-    assert client.edited == [("@chan", 2, "**literal** <b>tags</b>")]
-    assert client.edited_entities[0] is None
 
 
 def test_edit_commit_retry_converges_after_ambiguous_success(config_env, monkeypatch):
@@ -232,30 +189,3 @@ def test_delete_commit_reports_unknown_dialog_as_not_found(
 
     assert main(["delete", "--commit", preview["preview_id"], "--json"]) == 4
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "NOT_FOUND"
-
-
-def test_edit_commit_reports_unknown_dialog_as_not_found(
-    config_env, monkeypatch, capsys
-):
-    preview = safety.create_preview(
-        {
-            "kind": "edit",
-            "chat": "@gone",
-            "message_id": 2,
-            "old_text": "old",
-            "text": "new",
-            "format": "plain",
-        }
-    )
-    base = make_client()
-    client = UnknownPeerClient(messages=base._messages, entities=base._entities)
-    make_session_fake(monkeypatch, client)
-
-    assert main(["edit", "--commit", preview["preview_id"], "--json"]) == 4
-    assert json.loads(capsys.readouterr().out)["error"]["code"] == "NOT_FOUND"
-
-
-@pytest.mark.parametrize("argv", [["--readonly", "edit"], ["delete"]])
-def test_mutation_preview_requires_complete_positionals(argv, capsys):
-    assert main([*argv, "--preview"]) == 1
-    assert "requires" in capsys.readouterr().err

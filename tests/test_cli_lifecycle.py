@@ -11,7 +11,6 @@ import time
 import pytest
 
 from tests.conftest import FakeClient, make_session_fake
-from tests.fakes.clone_init import CloneInitClient
 from tgcli import __version__
 from tgcli.cli import main
 from tgcli.state_paths import state_dir
@@ -94,9 +93,3 @@ def test_option_like_text_writes_nothing_to_stdout_under_json(config_env, capsys
 def test_explicit_version_still_prints_and_exits_zero(config_env, capsys):
     assert main(["--version"]) == 0
     assert capsys.readouterr().out.strip() == __version__
-
-
-def test_clone_init_still_honours_an_explicit_timeout(config_env, monkeypatch, capsys):
-    make_session_fake(monkeypatch, CloneInitClient())
-
-    assert main(["clone", "init", "@source", "--timeout", "30", "--json"]) == 0

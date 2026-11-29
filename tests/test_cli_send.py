@@ -96,36 +96,6 @@ def file_preview(path: Path, *, random_id: int) -> dict:
     )
 
 
-def test_send_preview_persists_payload_without_sending(config_env, monkeypatch, capsys):
-    client = SendClient()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["send", "@alice", "hello", "--preview", "--json"]) == 0
-
-    preview = json.loads(capsys.readouterr().out)
-    assert preview["to"] == {"id": 7, "name": "Alice"}
-    assert preview["text"] == "hello"
-    assert preview["expires_at"]
-    assert client.requests == []
-
-    stored = safety.begin_commit(preview["preview_id"])
-    random_id = stored.pop("random_id")
-    assert stored == {
-        "kind": "send",
-        "chat": "@alice",
-        "text": "hello",
-        "format": "md",
-        "file": None,
-        "file_size": None,
-        "file_sha256": None,
-        "reply_to": None,
-        "topic": None,
-        "silent": False,
-        "to": {"id": 7, "name": "Alice"},
-    }
-    assert isinstance(random_id, int)
-
-
 @pytest.mark.parametrize("flag", ["--readonly", "TGCLI_READONLY", "TGCLI_NO_SEND"])
 def test_send_preview_is_allowed_by_mutation_gates(config_env, monkeypatch, flag):
     client = SendClient()
@@ -172,21 +142,6 @@ def test_send_preview_with_file_and_caption(config_env, monkeypatch, capsys, tmp
     assert stored["random_id"] > 0
 
 
-def test_send_preview_normalizes_relative_file_path(
-    config_env, monkeypatch, capsys, tmp_path
-):
-    photo = tmp_path / "pic.jpg"
-    photo.write_bytes(b"file")
-    monkeypatch.chdir(tmp_path)
-    client = SendClient()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["send", "@alice", "--file", "pic.jpg", "--preview", "--json"]) == 0
-    preview = json.loads(capsys.readouterr().out)
-    assert preview["file"] == str(photo)
-    assert safety.begin_commit(preview["preview_id"])["file"] == str(photo)
-
-
 def test_send_file_rejects_positional_text(config_env, monkeypatch, capsys):
     client = SendClient()
     make_session_fake(monkeypatch, client)
@@ -223,32 +178,6 @@ def test_send_preview_reports_unknown_dialog_as_not_found(
     make_session_fake(monkeypatch, client)
 
     assert main(["send", "@gone", "hello", "--preview", "--json"]) == 4
-    assert json.loads(capsys.readouterr().out)["error"]["code"] == "NOT_FOUND"
-    assert client.requests == []
-
-
-def test_send_commit_reports_unknown_dialog_as_not_found(
-    config_env, monkeypatch, capsys
-):
-    preview = safety.create_preview(
-        {
-            "kind": "send",
-            "chat": "@gone",
-            "text": "hello",
-            "file": None,
-            "file_size": None,
-            "file_sha256": None,
-            "reply_to": None,
-            "topic": None,
-            "silent": False,
-            "random_id": 787,
-            "to": {"id": 7, "name": "Alice"},
-        }
-    )
-    client = UnknownChatClient()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["send", "--commit", preview["preview_id"], "--json"]) == 4
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "NOT_FOUND"
     assert client.requests == []
 

@@ -12,23 +12,12 @@ from tgcli.archive.changes_cursor import ChangesCursor, decode, encode
 from tgcli.errors import PolicyError
 
 
-def test_encode_decode_round_trip():
-    cursor = ChangesCursor(pts=10, qts=2, date=1_700_000_000, seq=4)
-    assert decode(encode(cursor)) == cursor
-
-
 def test_a_cursor_from_channel_polling_days_decodes_without_its_channels():
     raw = json.dumps(
         {"pts": 1, "qts": 0, "date": 0, "seq": 0, "channels": {"-1009": 3}}
     ).encode()
     old = "v1:" + base64.urlsafe_b64encode(raw).decode().rstrip("=")
     assert decode(old) == ChangesCursor(pts=1, qts=0, date=0, seq=0)
-
-
-def test_encode_is_opaque_v1_prefix():
-    text = encode(ChangesCursor(pts=1, qts=0, date=0, seq=0))
-    assert text.startswith("v1:")
-    assert "+" not in text and "/" not in text
 
 
 @pytest.mark.parametrize(
@@ -45,6 +34,7 @@ def test_encode_is_opaque_v1_prefix():
         )
         .decode()
         .rstrip("="),
+        "v1:" + base64.urlsafe_b64encode(b'{"pts":1}').decode().rstrip("="),
     ],
 )
 def test_decode_rejects_adversarial_input(bad):

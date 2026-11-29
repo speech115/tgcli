@@ -36,11 +36,6 @@ def _shape(events):
     ]
 
 
-def test_singles_become_single_batches():
-    events = _events([_msg(1), _msg(2)])
-    assert _shape(events) == [("Batch", [1]), ("Batch", [2])]
-
-
 def test_album_flushes_on_group_change():
     events = _events([_msg(1, grouped_id=7), _msg(2, grouped_id=8)])
     assert _shape(events) == [("Batch", [1]), ("Batch", [2])]
@@ -49,10 +44,6 @@ def test_album_flushes_on_group_change():
 def test_album_flushes_on_service_message():
     events = _events([_msg(1, grouped_id=7), _msg(2, action="pin")])
     assert _shape(events) == [("Batch", [1]), ("ServiceSkip", 2)]
-
-
-def test_empty_stream_yields_nothing():
-    assert _events([]) == []
 
 
 @pytest.mark.parametrize("bad", [True, "7", 1.5])

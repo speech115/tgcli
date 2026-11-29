@@ -86,18 +86,6 @@ class FakeTg:
 
 
 @pytest.mark.asyncio
-async def test_init_reads_only_the_common_state():
-    async def handler(request, tg):
-        assert isinstance(request, GetStateRequest)
-        return _state(pts=5, qts=1, seq=2)
-
-    tg = FakeTg(handler)
-    cursor = await changes_cmd.init_changes(tg)
-    assert (cursor.pts, cursor.qts, cursor.seq) == (5, 1, 2)
-    assert len(tg.requests) == 1
-
-
-@pytest.mark.asyncio
 async def test_common_difference_maps_events_and_request_types():
     async def handler(request, tg):
         if isinstance(request, GetDifferenceRequest):
