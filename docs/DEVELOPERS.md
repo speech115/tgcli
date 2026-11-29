@@ -26,7 +26,8 @@ directories, and every write leaves an audit line.
 
 > Third-party tool, not affiliated with Telegram. Every `tg` command is a
 > foreground process that exits; `tg-serve` holds a session only while its
-> caller runs.
+> caller runs, and the connection short reads share closes itself after five
+> idle minutes.
 
 ## Features
 
@@ -333,6 +334,24 @@ invocation would print.
 - If the session cannot be opened, the server writes the error envelope
   instead of the ready line and exits with its code.
 - Requests run one at a time; closing stdin ends the server.
+
+### The kept connection
+
+`dialogs`, `read`, `search`, `message`, `info` and `resolve` do not open the
+session themselves. `tg` hands them to a keeper, a `tg-serve --keep` process
+it starts on the first such call, which holds the session connected and
+answers on a unix socket in `~/.local/state/tgcli/keep/`
+([ADR-0133](decisions/ADR-0133-kept-connection-for-short-reads.md)).
+
+- It exits after 300 s without a request; `TGCLI_KEEP=SECONDS` changes that
+  and `TGCLI_KEEP=0` turns the whole path off.
+- Any other `tg` command that needs the session asks the keeper to let go
+  and gets the lock within a second; `accounts show` and `doctor` report a
+  kept session as free.
+- It retires on its own when the installed code changes or the Mac slept.
+- To see one: `pgrep -fl "tgcli.serve"`. To stop one: run any command that
+  takes the session (`tg --json doctor --connect`), or `pkill -f
+  "tgcli.serve.*--keep"`.
 
 ## Status and contributing
 
