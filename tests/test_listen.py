@@ -206,3 +206,28 @@ def test_a_readonly_listener_says_its_syncs_are_blocked(env, monkeypatch, capsys
     running.stop(monkeypatch)
 
     assert "use TGCLI_NO_SEND=1" in capsys.readouterr().err
+
+
+def test_a_sync_is_capped_and_one_that_left_work_runs_again(env, monkeypatch):
+    install(monkeypatch, ConnectingClient())
+    calls = []
+    real = serve.invoke
+
+    def recording(argv, parser, stdin=""):
+        if "archive" not in argv:
+            return real(argv, parser, stdin)
+        calls.append(argv)
+        left = len(calls) == 1
+        return {"exit_code": 0, "stdout": json.dumps({"remaining": left}), "stderr": ""}
+
+    monkeypatch.setattr(serve, "invoke", recording)
+    running = Running().start()
+
+    wait_for(lambda: len(calls) == 2, "the sync that left work never ran again")
+    time.sleep(0.3)
+    assert len(calls) == 2, "a finished sync waits for a push or the period"
+    assert all(
+        argv[argv.index("--max-runtime") + 1] == serve.LISTEN_SYNC_RUNTIME
+        for argv in calls
+    )
+    running.stop(monkeypatch)
