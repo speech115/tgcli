@@ -211,13 +211,14 @@ async def _catch_up_peer(
             )
         return {"peer_id": peer_id, "stored": stored, "error": "channelUnavailable"}
     kind = scope_mod.classify_entity(entity)
+    more = bool(state and state["more"]) or (not forward and stored >= limit)
     with conn:
         store_mod.upsert_sync_state(
             conn,
             peer_id,
             oldest_id=(state or {}).get("oldest_id"),
             newest_id=max(ids) if ids else (state or {}).get("newest_id"),
-            more=bool(state["more"]) if state else False,
+            more=more,
             last_error=None,
             touch_sync=True,
             kind=kind,
@@ -392,7 +393,8 @@ async def _dialogs_behind(
 
     The recovery for a lost stretch of updates: one GetDialogs page per 100
     chats, then a catch-up for each chat that moved. ``stored_only`` leaves
-    out a chat the archive holds nothing of yet.
+    out a chat the archive has never seen: one with no messages stored and
+    no backfill.
     """
     moved: list[int] = []
     async for dialog in pace.paged(tg.iter_dialogs(), pace.DIALOGS_PAGE):
@@ -400,9 +402,9 @@ async def _dialogs_behind(
         top = int(getattr(getattr(dialog, "message", None), "id", 0) or 0)
         if not top or not _scoped(conn, peer_id):
             continue
-        state = store_mod.get_sync_state(conn, peer_id) or {}
-        newest = int(state.get("newest_id") or 0)
-        if top > newest and (newest or not stored_only):
+        state = store_mod.get_sync_state(conn, peer_id)
+        newest = int((state or {}).get("newest_id") or 0)
+        if top > newest and (state is not None or not stored_only):
             moved.append(peer_id)
     return moved
 
