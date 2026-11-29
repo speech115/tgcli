@@ -87,14 +87,15 @@ def apply_events(
                 applied["skipped_out_of_scope"] += 1
                 applied["events"] += 1
                 continue
+            moves_range = etype == "message_new" and peer_id not in behind
             with conn:
                 action = store_mod.upsert_message(conn, peer_id, message)
                 state = store_mod.get_sync_state(conn, peer_id)
                 store_mod.upsert_sync_state(
                     conn,
                     peer_id,
-                    oldest_id=None if peer_id in behind else int(message["id"]),
-                    newest_id=None if peer_id in behind else int(message["id"]),
+                    oldest_id=int(message["id"]) if moves_range else None,
+                    newest_id=int(message["id"]) if moves_range else None,
                     more=True if state is None else bool(state["more"]),
                     last_error=None,
                     touch_sync=True,
