@@ -443,7 +443,7 @@ def command_path(parser: argparse.ArgumentParser, args: argparse.Namespace) -> s
 
 
 @functools.cache
-def _tree() -> argparse.ArgumentParser:
+def shared_tree() -> argparse.ArgumentParser:
     return build_parser()
 
 
@@ -453,4 +453,4 @@ def command_key(args: argparse.Namespace) -> str:
     The key of `tgcli.registry.COMMANDS` and of the journal's `command` field;
     read off a cached parse tree so no module needs the caller's parser.
     """
-    return command_path(_tree(), args)
+    return command_path(shared_tree(), args)

@@ -30,7 +30,7 @@ from tgcli import (
 from tgcli.config import load_config, resolve_account
 from tgcli.errors import CommandTimeoutError, PartialFailure, TgcliError
 from tgcli.formatting import mask_phones_in_text
-from tgcli.parser import build_parser, command_path
+from tgcli.parser import build_parser, command_path, shared_tree
 
 LOGGER = logging.getLogger(__name__)
 
@@ -227,7 +227,7 @@ def main(
     argv: list[str] | None = None, *, parser: argparse.ArgumentParser | None = None
 ) -> int:
     """Run one invocation. `tg-serve` passes the parser it built once."""
-    parser = parser or build_parser()
+    parser = parser or shared_tree()
     parsed = _parse(parser, argv)
     if isinstance(parsed, int):
         return parsed

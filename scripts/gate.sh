@@ -24,7 +24,7 @@ if $static_only; then
   echo "gate: static checks passed"
   exit 0
 fi
-run env TGCLI_READONLY=1 TGCLI_ACCOUNT=gate-isolation uv run pytest -q -n auto --ignore=tests/live
+run env TGCLI_READONLY=1 TGCLI_ACCOUNT=gate-isolation uv run pytest -q -n auto --dist worksteal --ignore=tests/live
 run uv run pytest -q tests/live
 
 echo "gate: all checks passed"
