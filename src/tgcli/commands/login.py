@@ -25,21 +25,6 @@ from tgcli.session import BUSY_WAIT_SECONDS, session_file_lock, session_path
 from tgcli.state_paths import state_dir
 
 
-def login_rows(data: dict) -> list[tuple]:
-    return [
-        (
-            data.get("alias"),
-            data.get("method"),
-            data.get("status"),
-            data.get("next"),
-            data.get("login_id"),
-            (data.get("user") or {}).get("phone"),
-            data.get("session"),
-            data.get("role"),
-        )
-    ]
-
-
 def _session_stem(config: Config, alias: str) -> str:
     account = config.accounts.get(alias)
     return account.session if account is not None else alias

@@ -48,7 +48,6 @@ def _global_flags() -> _Parser:
         help="named session role beside the primary",
     )
     global_flags.add_argument("--json", action="store_true", help="JSON to stdout")
-    global_flags.add_argument("--plain", action="store_true", help="TSV to stdout")
     global_flags.add_argument("--readonly", action="store_true")
     global_flags.add_argument("--timeout", type=float)
     global_flags.add_argument(

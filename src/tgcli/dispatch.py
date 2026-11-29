@@ -1,4 +1,4 @@
-"""Network dispatch: one open session, one command, one (data, rows) pair.
+"""Network dispatch: one open session, one command, one result document.
 
 The command's handler comes from `tgcli.registry`; read commands go through
 the `read_ops` seam. Telethon rate-limit errors are translated
@@ -13,7 +13,7 @@ from tgcli import registry, session, tg_errors
 from tgcli.errors import RateLimitError
 
 
-async def run_network(args, account) -> tuple[dict, list[tuple]]:
+async def run_network(args, account) -> dict:
     spec = registry.lookup(args)
     role = getattr(args, "session_role", None)
     try:

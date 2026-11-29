@@ -99,7 +99,6 @@ def _apply_global_defaults(args) -> None:
     defaults = {
         "account": None,
         "json": False,
-        "plain": False,
         "readonly": False,
         "timeout": registry.lookup(args).default_timeout(args),
         "verbose": False,
@@ -159,7 +158,7 @@ def _silence_stdout() -> None:
     os.close(devnull)
 
 
-def _execute(args, spec: registry.Command) -> tuple[dict, list[tuple]]:
+def _execute(args, spec: registry.Command) -> dict:
     """Run one prepared invocation, opening only the resources it needs."""
     if spec.needs == "none":
         return spec.run(args)
@@ -169,7 +168,7 @@ def _execute(args, spec: registry.Command) -> tuple[dict, list[tuple]]:
     return _execute_network(args, config)
 
 
-def _execute_network(args, config) -> tuple[dict, list[tuple]]:
+def _execute_network(args, config) -> dict:
     """Own account resolution, audit context, and one network invocation."""
     account = resolve_account(config, args.account)
     args.account = account.alias
@@ -179,28 +178,21 @@ def _execute_network(args, config) -> tuple[dict, list[tuple]]:
     try:
         preview_commit.audit_before(args, account)
         network = dispatch.run_network(args, account)
-        data, rows = deadline.run(network, args.timeout)
+        data = deadline.run(network, args.timeout)
         preview_commit.audit_after(args, account, data)
         preview_commit.finish(args)
-        return data, rows
+        return data
     finally:
         safety.reset_audit_role(token)
 
 
-def _emit(args, spec: registry.Command, data, rows) -> None:
+def _emit(args, spec: registry.Command, data) -> None:
     if spec.emit == "none":
         return
     if args.json:
         output.emit_json(data)
-    elif args.plain:
-        output.emit_plain(rows)
     else:
-        output.emit_plain(
-            [
-                (" | ".join("" if cell is None else str(cell) for cell in row),)
-                for row in rows
-            ]
-        )
+        output.emit_readable(data)
 
 
 def _parse(
@@ -255,9 +247,9 @@ def main(
         with _honest_termination():
             with deadline.armed(args.timeout):
                 preflight.prepare(parser, args, spec)
-                data, rows = _execute(args, spec)
+                data = _execute(args, spec)
             result_data = data
-            _emit(args, spec, data, rows)
+            _emit(args, spec, data)
             exit_code = 0
     except SystemExit:
         error_code = "USAGE"
@@ -276,10 +268,6 @@ def main(
         with _tolerate_hangup():
             if args.json:
                 output.emit_json(err.data)
-            elif args.plain:
-                output.emit_plain(
-                    err.rows if err.rows is not None else err.data.get("rows") or []
-                )
             else:
                 output.emit_error(err, as_json=False)
     except deadline.AlarmFired:

@@ -105,35 +105,6 @@ async def _fake_resolve(tg, source, account_alias):
     )
 
 
-def test_media_download_bulk_plain_keeps_successes_on_partial_failure(
-    config_env, monkeypatch, tmp_path, capsys
-):
-    make_session_fake(monkeypatch, FakeClient(entities={"@chan": ns(id=5, title="C")}))
-    monkeypatch.setattr(
-        media_cmd, "download_media", _bulk_download_fake(tmp_path, missing={11})
-    )
-    monkeypatch.setattr(media_cmd, "resolve_message", _fake_resolve)
-
-    assert (
-        main(
-            [
-                "--plain",
-                "media",
-                "download",
-                "@chan",
-                "--message-ids",
-                "10,11",
-                "--output",
-                str(tmp_path),
-            ]
-        )
-        == 4
-    )
-    assert capsys.readouterr().out.splitlines() == [
-        f"{tmp_path / '10.bin'}\t1\tFalse\t1"
-    ]
-
-
 def test_media_download_rejects_over_100_ids(config_env, monkeypatch):
     make_session_fake(monkeypatch, FakeClient(entities={"@chan": ns(id=5, title="C")}))
     ids = ",".join(str(i) for i in range(1, 102))

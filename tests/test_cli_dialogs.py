@@ -80,12 +80,6 @@ def test_dialogs_json_matches_contract(config_env, monkeypatch, capsys):
     }
 
 
-def test_dialogs_plain_column_order_frozen(config_env, monkeypatch, capsys):
-    make_session_fake(monkeypatch, FakeClient(dialogs=[make_dialog()]))
-    main(["--plain", "dialogs"])
-    assert capsys.readouterr().out == "-1001234\tchannel\tchan\tChannel\t3\t0\n"
-
-
 def test_dialogs_unread_only_and_kind_filter(config_env, monkeypatch, capsys):
     client = FakeClient(
         dialogs=[
