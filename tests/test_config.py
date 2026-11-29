@@ -1,5 +1,8 @@
+import json
+
 import pytest
 
+from tgcli.cli import main
 from tgcli.config import load_config, resolve_account, validate_session_stem
 from tgcli.errors import ConfigError
 
@@ -159,3 +162,25 @@ def test_load_config_accepts_alias_grade_charset(tmp_path):
     path.write_text('[accounts.A_1-z]\napi_id = 1\napi_hash = "h"\n')
     config = load_config(path)
     assert "A_1-z" in config.accounts
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'default_account = "main\n',
+        b'[accounts.main]\napi_id = 1\napi_hash = "\xff"\n',
+    ],
+    ids=["not TOML", "not UTF-8"],
+)
+def test_a_config_that_cannot_be_read_exits_as_a_config_error(
+    body, tmp_path, monkeypatch, capsys
+):
+    path = tmp_path / "config.toml"
+    path.write_bytes(body)
+    monkeypatch.setenv("TGCLI_CONFIG", str(path))
+
+    code = main(["accounts", "list", "--json"])
+
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert (code, error["code"]) == (3, "CONFIG")
+    assert str(path) in error["message"]
