@@ -17,10 +17,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from tgcli import preview_commit, safety
-from tgcli.commands import (
-    run as run_cmd,
-)
+from tgcli import safety
 from tgcli.config import validate_role_name
 from tgcli.errors import PolicyError
 
@@ -34,7 +31,10 @@ def prepare(parser: argparse.ArgumentParser, args, spec: Command) -> None:
     _prepare_session_role(args)
     _prepare_max_runtime(args)
     _enforce_gate(args, spec)
-    preview_commit.prepare(parser, args)
+    if spec.kind == "handshake":
+        from tgcli import preview_commit
+
+        preview_commit.prepare(parser, args)
     if spec.prepare is not None:
         spec.prepare(parser, args)
 
@@ -71,6 +71,8 @@ def prepare_run(parser: argparse.ArgumentParser, args) -> None:
             "tg run is refused in readonly mode: a script holds the account's "
             "authorized client"
         )
+    from tgcli.commands import run as run_cmd
+
     args.run_code = run_cmd.compile_source(args.script)
 
 

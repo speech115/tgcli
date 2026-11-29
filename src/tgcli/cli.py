@@ -20,12 +20,10 @@ from typing import NoReturn
 
 from tgcli import (
     deadline,
-    dispatch,
     invocations,
     output,
     pace,
     preflight,
-    preview_commit,
     registry,
     safety,
 )
@@ -170,6 +168,8 @@ def _execute(args, spec: registry.Command) -> dict:
 
 def _execute_network(args, config) -> dict:
     """Own account resolution, audit context, and one network invocation."""
+    from tgcli import dispatch, preview_commit
+
     account = resolve_account(config, args.account)
     args.account = account.alias
     if args.verbose:

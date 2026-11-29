@@ -7,14 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from tgcli.archive import (
-    backfill as backfill_mod,
-    limits,
-    scope as scope_mod,
-    store as store_mod,
-    sync as sync_mod,
-    transcribe as transcribe_mod,
-)
+from tgcli.archive import limits, store as store_mod
 from tgcli.config import Config, load_config, resolve_account
 from tgcli.errors import ConfigError, NotFoundError, PolicyError
 from tgcli.state_paths import private_dir
@@ -91,6 +84,8 @@ async def init_archive(tg, alias: str, config: Config | None = None) -> dict:
 
 
 async def add_chat(tg, alias: str, chat: str, config: Config | None = None) -> dict:
+    from tgcli.archive import backfill as backfill_mod, scope as scope_mod
+
     me = await tg.get_me()
     conn = _open_existing(alias, config)
     try:
@@ -112,6 +107,8 @@ async def add_chat(tg, alias: str, chat: str, config: Config | None = None) -> d
 
 
 async def remove_chat(tg, alias: str, chat: str, config: Config | None = None) -> dict:
+    from tgcli.archive import backfill as backfill_mod, scope as scope_mod
+
     me = await tg.get_me()
     conn = _open_existing(alias, config)
     try:
@@ -194,6 +191,8 @@ async def backfill(
     should_stop=None,
 ) -> dict:
     """Arguments arrive normalized by `archive/preflight.py`."""
+    from tgcli.archive import backfill as backfill_mod, sync as sync_mod
+
     me = await tg.get_me()
     conn = _open_existing(alias, config)
     try:
@@ -257,6 +256,8 @@ async def sync(
     should_stop=None,
 ) -> dict:
     """Budgets arrive normalized by `archive/preflight.py`."""
+    from tgcli.archive import sync as sync_mod
+
     me = await tg.get_me()
     conn = _open_existing(alias, config)
     try:
@@ -292,6 +293,8 @@ def transcribe(
     should_stop=None,
 ) -> dict:
     """Caps arrive normalized by `archive/preflight.py`."""
+    from tgcli.archive import transcribe as transcribe_mod
+
     conn = _open_existing(alias, config)
     try:
         store_mod.require_bound_alias(conn, alias)

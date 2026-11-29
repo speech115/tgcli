@@ -108,10 +108,14 @@ show; the code is the authority for what it does.
 
 ### `src/tgcli/formatting.py`
 
+- `_EMBEDDED_PHONE`: Free-form exception text can echo phones with display punctuation even when the CLI normalized its input. Require a leading `+` and at least four digits, but allow common separators between them; bare numeric ids stay untouched.
+
+### `src/tgcli/markup.py`
+
+- Split from `formatting.py` so the phone masks every command uses do not import Telethon (see `src/tgcli/registry.py`).
 - `SUPPORTED_HTML_TAGS`: Everything docs/CONTRACT.md documents for --format html. Anything else parses as markup and is silently deleted from the body, so it is an error: the operator approved a preview of the full text.
 - `_HtmlParser.handle_data`: HTMLParser runs with convert_charrefs=True, so a charref is expanded after the input was surrogate encoded and arrives here as a real code point. Re-encode (idempotent for already-surrogated data) so entity offsets keep counting UTF-16 code units.
 - `_parse_html`: feed() leaves an unfinished tag in rawdata and drops it from .text; never call close(), which flushes rawdata and hides the truncation.
-- `_EMBEDDED_PHONE`: Free-form exception text can echo phones with display punctuation even when the CLI normalized its input. Require a leading `+` and at least four digits, but allow common separators between them; bare numeric ids stay untouched.
 
 ### `src/tgcli/handlers.py`
 
@@ -154,6 +158,7 @@ show; the code is the authority for what it does.
 
 - `setup`: a 900 s default deadline: the person may first have to create api keys on my.telegram.org.
 - `_login_deadline`: `--continue` waits on a person typing a code: no implicit deadline.
+- `_lazy`: a handler's module is imported when the command runs, not when the table loads. Importing Telethon was most of a `tg` start (about 0.17 s of 0.25 s), so `archive read`, `search`, `status` and `list`, which agents run most and which never talk to Telegram, start without it; `tests/test_local_start.py` fails when one of them imports Telethon again. The same rule keeps Telethon imports inside the functions that need them in `cli._execute_network`, `preflight`, `pace.Pacer.call`, `archive/preflight.apply_backfill` and the network functions of `commands/archive.py`.
 
 ### `src/tgcli/serve.py`
 

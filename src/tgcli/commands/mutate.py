@@ -2,7 +2,7 @@
 
 from telethon.errors import MessageNotModifiedError
 
-from tgcli import chatref, formatting, safety
+from tgcli import chatref, markup, safety
 from tgcli.errors import NotFoundError
 
 
@@ -30,7 +30,7 @@ async def _message(tg, entity, message_id: int):
 async def prepare_edit(
     tg, chat: str, message_id: int, text: str, fmt: str = "plain"
 ) -> dict:
-    formatting.render(text, fmt)
+    markup.render(text, fmt)
     entity = await _entity(tg, chat)
     message = await _message(tg, entity, message_id)
     payload = {
@@ -49,7 +49,7 @@ async def prepare_edit(
 
 
 async def commit_edit(tg, preview_id: str, payload: dict) -> dict:
-    body, entities = formatting.render(payload["text"], payload.get("format", "plain"))
+    body, entities = markup.render(payload["text"], payload.get("format", "plain"))
     peer = await _input_peer(
         tg, payload["chat"], expected_peer_id=payload.get("peer_id")
     )

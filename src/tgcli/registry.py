@@ -13,12 +13,13 @@ their entry here routes to it.
 from __future__ import annotations
 
 import argparse
+import importlib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from tgcli import handlers, preflight, preview_commit
-from tgcli.archive import handlers as archive, preflight as archive_preflight
+from tgcli import preflight
+from tgcli.archive import preflight as archive_preflight
 from tgcli.parser import command_key
 
 Predicate = Callable[[argparse.Namespace], bool]
@@ -77,6 +78,21 @@ def _then(*hooks: Hook) -> Hook:
     return run
 
 
+def _lazy(module: str, name: str) -> Callable:
+    def call(*args, **kwargs):
+        return getattr(importlib.import_module(module), name)(*args, **kwargs)
+
+    return call
+
+
+def _handler(name: str) -> Callable:
+    return _lazy("tgcli.handlers", name)
+
+
+def _archive(name: str) -> Callable:
+    return _lazy("tgcli.archive.handlers", name)
+
+
 def _args_only(check: Callable[[argparse.Namespace], None]) -> Hook:
     return lambda parser, args: check(args)
 
@@ -96,9 +112,9 @@ def _read(run: Callable, **kwargs) -> Command:
 _HANDSHAKE = Command(
     kind="handshake",
     needs="network",
-    run=handlers.handshake,
+    run=_handler("handshake"),
     gate="handshake",
-    mutation_safe=preview_commit.mutation_safe,
+    mutation_safe=_lazy("tgcli.preview_commit", "mutation_safe"),
 )
 
 
@@ -112,103 +128,105 @@ def _archive_read(run: Callable, **kwargs) -> Command:
 
 COMMANDS: dict[str, Command] = {
     "accounts list": Command(
-        kind="local-read", needs="config", run=handlers.accounts_list
+        kind="local-read", needs="config", run=_handler("accounts_list")
     ),
     "accounts show": Command(
-        kind="local-read", needs="config", run=handlers.accounts_show
+        kind="local-read", needs="config", run=_handler("accounts_show")
     ),
     "accounts remove": Command(
         kind="write",
         needs="config",
-        run=handlers.accounts_remove,
+        run=_handler("accounts_remove"),
         gate="handler",
         gated=_flag("confirm"),
     ),
     "accounts login": Command(
         kind="write",
         needs="config",
-        run=handlers.accounts_login,
+        run=_handler("accounts_login"),
         gate="local",
         deadline=_login_deadline,
         prepare=preflight.prepare_login,
     ),
-    "archive list": _archive_read(archive.list_scope),
+    "archive list": _archive_read(_archive("list_scope")),
     "archive read": _archive_read(
-        archive.read,
+        _archive("read"),
         prepare=_then(
             preflight.bounds("since", "until", "around_date"),
             _args_only(archive_preflight.prepare_read),
         ),
     ),
     "archive search": _archive_read(
-        archive.search,
+        _archive("search"),
         prepare=_then(
             preflight.bounds("since", "until"),
             _args_only(archive_preflight.prepare_search),
         ),
     ),
-    "archive status": _archive_read(archive.status),
+    "archive status": _archive_read(_archive("status")),
     "archive transcribe": Command(
         kind="write",
         needs="config",
-        run=archive.transcribe,
+        run=_archive("transcribe"),
         gate="local",
         deadline=None,
         prepare=_args_only(archive_preflight.prepare_transcribe),
     ),
-    "archive init": _archive_write(archive.init),
-    "archive add": _archive_write(archive.add),
-    "archive remove": _archive_write(archive.remove),
+    "archive init": _archive_write(_archive("init")),
+    "archive add": _archive_write(_archive("add")),
+    "archive remove": _archive_write(_archive("remove")),
     "archive backfill": _archive_write(
-        archive.backfill,
+        _archive("backfill"),
         deadline=None,
         prepare=_args_only(archive_preflight.apply_backfill),
     ),
     "archive sync": _archive_write(
-        archive.sync,
+        _archive("sync"),
         deadline=None,
         prepare=_args_only(archive_preflight.apply_sync),
     ),
-    "clone status": Command(kind="local-read", needs="none", run=handlers.clone_status),
+    "clone status": Command(
+        kind="local-read", needs="none", run=_handler("clone_status")
+    ),
     "clone init": replace(_HANDSHAKE, deadline=None),
     "clone sync": Command(
         kind="write",
         needs="network",
-        run=handlers.clone_sync,
+        run=_handler("clone_sync"),
         gate="telegram",
         deadline=None,
         mutation_safe=_always,
         prepare=preflight.limit("clone sync"),
     ),
-    "doctor": Command(kind="local-read", needs="config", run=handlers.doctor),
+    "doctor": Command(kind="local-read", needs="config", run=_handler("doctor")),
     "setup": Command(
         kind="write",
         needs="none",
-        run=handlers.setup,
+        run=_handler("setup"),
         gate="local",
         deadline=900.0,
     ),
     "dialogs": _read(
-        handlers.dialogs, prepare=preflight.limit("dialogs", allow_zero=True)
+        _handler("dialogs"), prepare=preflight.limit("dialogs", allow_zero=True)
     ),
-    "info": _read(handlers.info),
-    "message": _read(handlers.message),
+    "info": _read(_handler("info")),
+    "message": _read(_handler("message")),
     "read": _read(
-        handlers.read,
+        _handler("read"),
         prepare=_then(preflight.bounds("since", "until"), preflight.limit("read")),
     ),
-    "resolve": _read(handlers.resolve),
-    "search": _read(handlers.search, prepare=preflight.prepare_search),
+    "resolve": _read(_handler("resolve")),
+    "search": _read(_handler("search"), prepare=preflight.prepare_search),
     "media manifest": _read(
-        handlers.media_manifest,
+        _handler("media_manifest"),
         deadline=None,
         prepare=_then(preflight.bounds("since"), preflight.limit("media manifest")),
     ),
     "media download": _read(
-        handlers.media_download, deadline=None, prepare=preflight.bounds("since")
+        _handler("media_download"), deadline=None, prepare=preflight.bounds("since")
     ),
     "export messages": _read(
-        handlers.export_messages,
+        _handler("export_messages"),
         deadline=None,
         prepare=preflight.limit("export messages"),
     ),
@@ -219,7 +237,7 @@ COMMANDS: dict[str, Command] = {
     "run": Command(
         kind="write",
         needs="network",
-        run=handlers.run,
+        run=_handler("run"),
         gate="telegram",
         gated=_flag("write"),
         mutation_safe=_flag("write"),

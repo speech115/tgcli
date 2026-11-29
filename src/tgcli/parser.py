@@ -14,7 +14,7 @@ from pathlib import Path
 from tgcli import __version__
 from tgcli.archive import arguments as archive_arguments
 from tgcli.formatting import FORMATS, mask_phones_in_text
-from tgcli.messages import MEDIA_KINDS
+from tgcli.media_kinds import MEDIA_KINDS
 
 
 class _Parser(argparse.ArgumentParser):
