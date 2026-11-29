@@ -93,8 +93,8 @@ def load_attempt(login_id: str, *, now: datetime | None = None) -> dict:
     if not path.is_file():
         raise NotFoundError(f"unknown or expired login_id: {login_id!r}")
     try:
-        record = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise NotFoundError(f"unknown or expired login_id: {login_id!r}") from exc
     try:
         expires_at = datetime.fromisoformat(record["expires_at"])
@@ -122,8 +122,8 @@ def load_phone(login_id: str) -> str | None:
     if not path.is_file():
         return None
     try:
-        return path.read_text()
-    except OSError:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
         return None
 
 
