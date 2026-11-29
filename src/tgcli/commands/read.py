@@ -4,12 +4,14 @@ from tgcli.messages import dialog_name, message_to_dict
 
 
 async def fetch_message(tg, chat: str, message_id: int, context: int = 0) -> dict:
+    async def fetch(peer):
+        message = await tg.get_messages(peer, ids=message_id)
+        return message, getattr(message, "chat", None)
+
     try:
-        entity = await chatref.resolve(tg, chat)
+        entity, message = await chatref.resolve_with(tg, chat, fetch)
     except ValueError:
         raise NotFoundError(f"dialog not found: {chat!r}") from None
-
-    message = await tg.get_messages(entity, ids=message_id)
     if message is None:
         raise NotFoundError(f"message not found: {message_id}")
 
@@ -41,25 +43,30 @@ async def fetch_messages(
     until=None,
     topic: int | None = None,
 ) -> dict:
+    async def fetch(peer):
+        found = []
+        seen = None
+        async for message in tg.iter_messages(
+            peer,
+            limit=limit,
+            offset_id=before_id or 0,
+            min_id=after_id or 0,
+            offset_date=until,
+            reply_to=topic,
+            wait_time=pace.INTERACTIVE_PAGE_WAIT,
+        ):
+            seen = seen or getattr(message, "chat", None)
+            if since is not None and message.date is not None and message.date < since:
+                break
+            found.append(message)
+        return found, seen
+
     try:
-        entity = await chatref.resolve(tg, chat)
+        entity, found = await chatref.resolve_with(tg, chat, fetch)
     except ValueError:
         raise NotFoundError(f"dialog not found: {chat!r}") from None
 
-    messages = []
-    async for message in tg.iter_messages(
-        entity,
-        limit=limit,
-        offset_id=before_id or 0,
-        min_id=after_id or 0,
-        offset_date=until,
-        reply_to=topic,
-        wait_time=pace.INTERACTIVE_PAGE_WAIT,
-    ):
-        if since is not None and message.date is not None and message.date < since:
-            break
-        messages.append(message_to_dict(message, entity))
-
+    messages = [message_to_dict(message, entity) for message in found]
     ids = [message["id"] for message in messages]
     return {
         "dialog": {"id": entity.id, "name": dialog_name(entity, chat)},

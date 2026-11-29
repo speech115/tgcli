@@ -38,7 +38,11 @@ class FakeClient:
         self._replies = dict(replies or {})
         self._resolve_phone_result = resolve_phone_result
         self._common_chats_result = common_chats_result
-        self.session = ns(takeout_id=None)
+        self.session = ns(
+            takeout_id=None,
+            get_entity_rows_by_username=lambda username: None,
+            get_entity_rows_by_name=lambda name: None,
+        )
         self.iter_messages_calls = []
         self.iter_messages_reverse_calls = []
         self.iter_dialogs_calls = []

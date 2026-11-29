@@ -3,37 +3,34 @@ from tgcli.errors import NotFoundError
 from tgcli.messages import dialog_name, message_to_dict
 
 
-async def _entity(tg, chat: str):
-    try:
-        return await chatref.resolve(tg, chat)
-    except ValueError:
-        raise NotFoundError(f"dialog not found: {chat!r}") from None
-
-
 async def fetch_search(
     tg, chat: str, query: str, limit: int = 20, *, from_user=None, since=None
 ) -> dict:
-    entity = await _entity(tg, chat)
-    messages = []
-    more = False
-    async for message in tg.iter_messages(
-        entity,
-        search=query,
-        limit=limit + 1,
-        from_user=from_user,
-        wait_time=pace.INTERACTIVE_PAGE_WAIT,
-    ):
-        if since is not None and message.date is not None and message.date < since:
-            break
-        if len(messages) >= limit:
-            more = True
-            break
-        messages.append(message_to_dict(message, entity))
+    async def fetch(peer):
+        found = []
+        seen = None
+        async for message in tg.iter_messages(
+            peer,
+            search=query,
+            limit=limit + 1,
+            from_user=from_user,
+            wait_time=pace.INTERACTIVE_PAGE_WAIT,
+        ):
+            seen = seen or getattr(message, "chat", None)
+            if since is not None and message.date is not None and message.date < since:
+                break
+            found.append(message)
+        return found, seen
+
+    try:
+        entity, found = await chatref.resolve_with(tg, chat, fetch)
+    except ValueError:
+        raise NotFoundError(f"dialog not found: {chat!r}") from None
     return {
         "dialog": {"id": entity.id, "name": dialog_name(entity, chat)},
         "query": query,
-        "messages": messages,
-        "more": more,
+        "messages": [message_to_dict(message, entity) for message in found[:limit]],
+        "more": len(found) > limit,
     }
 
 
