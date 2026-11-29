@@ -95,7 +95,7 @@ def _damage(path) -> None:
     path.write_bytes(bytes(data))
 
 
-@pytest.mark.parametrize("argv", READS[:3])
+@pytest.mark.parametrize("argv", READS)
 def test_a_damaged_store_is_refused_by_a_read(config_env, monkeypatch, capsys, argv):
     seed_search_corpus(monkeypatch)
     block_telegram_session(monkeypatch)

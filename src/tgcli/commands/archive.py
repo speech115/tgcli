@@ -127,12 +127,13 @@ async def remove_chat(tg, alias: str, chat: str, config: Config | None = None) -
 
 
 def list_scope(alias: str, config: Config | None = None) -> dict:
-    conn = _open_existing(alias, config, verify=False)
-    try:
-        store_mod.require_bound_alias(conn, alias)
-        explicit = store_mod.list_scope(conn)
-    finally:
-        conn.close()
+    with store_mod.reading(db_path(alias, config)):
+        conn = _open_existing(alias, config, verify=False)
+        try:
+            store_mod.require_bound_alias(conn, alias)
+            explicit = store_mod.list_scope(conn)
+        finally:
+            conn.close()
     return {
         "account": {"alias": alias},
         "standing": {
