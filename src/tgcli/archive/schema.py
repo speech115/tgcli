@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -122,12 +124,17 @@ def fold_yo(text: str) -> str:
     return text.replace("ё", "е").replace("Ё", "Е")
 
 
-def connect(path: Path) -> sqlite3.Connection:
+def connect(path: Path, *, verify: bool = True) -> sqlite3.Connection:
     """Open (or create) an archive DB with WAL pragmas and current schema.
 
     Concurrent sync + search/transcribe on the same file is supported at the
     SQLite level via WAL + ``busy_timeout``; writers still serialize. Prefer
     one sync writer at a time.
+
+    ``verify`` runs ``PRAGMA integrity_check``, which reads every page of the
+    file. Writers keep it so they never add to a damaged store; a reader passes
+    ``verify=False`` and meets damage as the ``sqlite3.DatabaseError`` its
+    query raises, which `reading` turns into the same refusal.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     created = not path.exists()
@@ -153,7 +160,8 @@ def connect(path: Path) -> sqlite3.Connection:
                 "that needs a tgcli release from before November 2026 to "
                 "upgrade it first"
             )
-        _require_integrity(conn, path)
+        if verify:
+            _require_integrity(conn, path)
     except PolicyError:
         raise
     except sqlite3.Error as exc:
@@ -163,6 +171,24 @@ def connect(path: Path) -> sqlite3.Connection:
         ) from exc
     _restrict_sidecars(path)
     return conn
+
+
+@contextlib.contextmanager
+def reading(path: Path) -> Iterator[None]:
+    """Report a damaged store met by a read as the refusal `connect` gives."""
+    try:
+        yield
+    except sqlite3.DatabaseError as exc:
+        if isinstance(exc, sqlite3.OperationalError) and not _is_damage(exc):
+            raise
+        raise PolicyError(
+            f"archive store {path.name} is corrupted; manual repair is required"
+        ) from exc
+
+
+def _is_damage(exc: sqlite3.OperationalError) -> bool:
+    text = str(exc).lower()
+    return "malformed" in text or "not a database" in text
 
 
 def integrity_report(conn: sqlite3.Connection) -> str:

@@ -49,20 +49,21 @@ def _one_run_per_account(directory: Path, name: str, command: str) -> Iterator[N
         yield
 
 
-def _open_existing(alias: str, config: Config | None = None):
+def _open_existing(alias: str, config: Config | None = None, *, verify: bool = True):
     path = db_path(alias, config)
     if not path.exists():
         raise NotFoundError("archive store is not initialized; run: tg archive init")
-    return store_mod.connect(path)
+    return store_mod.connect(path, verify=verify)
 
 
 def offline_read(alias: str, operation, *args, config: Config | None = None, **kwargs):
-    conn = _open_existing(alias, config)
-    try:
-        store_mod.require_bound_alias(conn, alias)
-        data = operation(conn, *args, **kwargs)
-    finally:
-        conn.close()
+    with store_mod.reading(db_path(alias, config)):
+        conn = _open_existing(alias, config, verify=False)
+        try:
+            store_mod.require_bound_alias(conn, alias)
+            data = operation(conn, *args, **kwargs)
+        finally:
+            conn.close()
     data["account"] = {"alias": alias}
     return data
 
@@ -126,12 +127,13 @@ async def remove_chat(tg, alias: str, chat: str, config: Config | None = None) -
 
 
 def list_scope(alias: str, config: Config | None = None) -> dict:
-    conn = _open_existing(alias, config)
-    try:
-        store_mod.require_bound_alias(conn, alias)
-        explicit = store_mod.list_scope(conn)
-    finally:
-        conn.close()
+    with store_mod.reading(db_path(alias, config)):
+        conn = _open_existing(alias, config, verify=False)
+        try:
+            store_mod.require_bound_alias(conn, alias)
+            explicit = store_mod.list_scope(conn)
+        finally:
+            conn.close()
     return {
         "account": {"alias": alias},
         "standing": {
@@ -143,22 +145,23 @@ def list_scope(alias: str, config: Config | None = None) -> dict:
 
 
 def status(alias: str, config: Config | None = None) -> dict:
-    conn = _open_existing(alias, config)
-    try:
-        meta = store_mod.require_bound_alias(conn, alias)
-        counts = store_mod.counts(conn)
-        transcript_status = store_mod.transcript_status_counts(conn)
-        transcript_errors = store_mod.transcript_errors(conn)
-        dialogs = store_mod.list_sync_state(conn)
-        account_sync = store_mod.read_account_sync(conn)
-        last_errors = [
-            {"peer_id": row["peer_id"], "error": row["last_error"]}
-            for row in dialogs
-            if row.get("last_error")
-        ]
-        version = store_mod.schema_version(conn)
-    finally:
-        conn.close()
+    with store_mod.reading(db_path(alias, config)):
+        conn = _open_existing(alias, config, verify=False)
+        try:
+            meta = store_mod.require_bound_alias(conn, alias)
+            counts = store_mod.counts(conn)
+            transcript_status = store_mod.transcript_status_counts(conn)
+            transcript_errors = store_mod.transcript_errors(conn)
+            dialogs = store_mod.list_sync_state(conn)
+            account_sync = store_mod.read_account_sync(conn)
+            last_errors = [
+                {"peer_id": row["peer_id"], "error": row["last_error"]}
+                for row in dialogs
+                if row.get("last_error")
+            ]
+            version = store_mod.schema_version(conn)
+        finally:
+            conn.close()
     return {
         "account": {
             "alias": meta["account_alias"],

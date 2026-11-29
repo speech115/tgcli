@@ -19,6 +19,7 @@ show; the code is the authority for what it does.
 ### `src/tgcli/archive/schema.py`
 
 - `ensure_account_dir`: root itself may be a custom path outside state_dir; still force 0700.
+- `connect`: `PRAGMA integrity_check` reads every page, so on a large store it was most of the time of every `archive read`, `search`, `status` and `list` (1.2–2 s on the owner's Mac). Writers keep it so they never add to a damaged store; offline reads skip it and turn the `sqlite3.DatabaseError` a damaged page raises into the same refusal through `reading`.
 
 ### `src/tgcli/archive/sync.py`
 
