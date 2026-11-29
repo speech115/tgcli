@@ -198,7 +198,7 @@ def test_any_failure_is_one_envelope_its_exit_code_and_one_journal_row(
     if mode == "--json":
         assert out.endswith("\n") and out.count("\n") == 1
         assert not _has_raw_control(out[:-1])
-        assert out in err if verbose else err.endswith(out)
+        assert err.endswith(out)
         envelope = json.loads(out)["error"]
         assert envelope["code"] == code
         assert envelope.get("retry_after") == retry_after
