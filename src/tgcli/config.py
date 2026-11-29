@@ -103,7 +103,10 @@ def load_config(path: Path | None = None) -> Config:
             f"config not found: {path}; to connect Telegram, run: tg setup"
         )
     restrict_file(path)
-    raw = tomllib.loads(path.read_text())
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"config {path} is not valid UTF-8 TOML: {exc}") from exc
     accounts: dict[str, Account] = {}
     raw_accounts = raw.get("accounts", {})
     if not isinstance(raw_accounts, dict):
