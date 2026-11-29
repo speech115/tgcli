@@ -384,11 +384,14 @@ def _scoped(conn: sqlite3.Connection, peer_id: int) -> bool:
     return peer_id > 0 or store_mod.in_explicit_scope(conn, peer_id)
 
 
-async def _dialogs_behind(tg, conn: sqlite3.Connection) -> list[int]:
+async def _dialogs_behind(
+    tg, conn: sqlite3.Connection, *, stored_only: bool = False
+) -> list[int]:
     """Chats in scope whose newest message is past the stored ``newest_id``.
 
     The recovery for a lost stretch of updates: one GetDialogs page per 100
-    chats, then a catch-up for each chat that moved.
+    chats, then a catch-up for each chat that moved. ``stored_only`` leaves
+    out a chat the archive holds nothing of yet.
     """
     moved: list[int] = []
     async for dialog in pace.paged(tg.iter_dialogs(), pace.DIALOGS_PAGE):
@@ -396,8 +399,9 @@ async def _dialogs_behind(tg, conn: sqlite3.Connection) -> list[int]:
         top = int(getattr(getattr(dialog, "message", None), "id", 0) or 0)
         if not top or not _scoped(conn, peer_id):
             continue
-        state = store_mod.get_sync_state(conn, peer_id)
-        if top > int((state or {}).get("newest_id") or 0):
+        state = store_mod.get_sync_state(conn, peer_id) or {}
+        newest = int(state.get("newest_id") or 0)
+        if top > newest and (newest or not stored_only):
             moved.append(peer_id)
     return moved
 
@@ -448,8 +452,8 @@ async def sync_archive(
     applied = apply_events(conn, events, behind=behind)
     await _enrich_private_identity(tg, conn, events)
     recovered: list[int] = []
-    if new_gaps:
-        recovered = await _dialogs_behind(tg, conn)
+    if new_gaps or initialized:
+        recovered = await _dialogs_behind(tg, conn, stored_only=not new_gaps)
     queue: list[int] = []
     for peer in [*account["pending_catchups"], *activity, *recovered]:
         if peer not in queue and _scoped(conn, peer):
