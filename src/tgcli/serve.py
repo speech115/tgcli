@@ -288,7 +288,10 @@ class Listener:
     lent out, is caught up by the next sync. One runs when the listener
     first takes the session, after pushes go quiet, and every
     LISTEN_PERIOD_SECONDS; taking the session back from a borrower is not a
-    reason on its own. Each sync stops after LISTEN_SYNC_RUNTIME seconds,
+    reason on its own. The period counts wall-clock time as well, because
+    the monotonic clock stops while a Mac sleeps: a listener that wakes after
+    a long sleep syncs at once instead of a period of waking time later. Each
+    sync stops after LISTEN_SYNC_RUNTIME seconds,
     well inside a kept read's default timeout, so kept reads are not left
     waiting; one that stopped with work left runs again after the gap.
     """
@@ -300,6 +303,7 @@ class Listener:
         self.first: float | None = None
         self.last: float | None = None
         self.synced: float | None = None
+        self.synced_wall = 0.0
         self.guard = threading.Lock()
 
     def attach(self, tg: Any, parser: argparse.ArgumentParser) -> None:
@@ -315,7 +319,11 @@ class Listener:
                 self.last = now
 
     def due(self, now: float) -> bool:
-        if self.synced is None or now - self.synced >= LISTEN_PERIOD_SECONDS:
+        if (
+            self.synced is None
+            or now - self.synced >= LISTEN_PERIOD_SECONDS
+            or time.time() - self.synced_wall >= LISTEN_PERIOD_SECONDS
+        ):
             return True
         with self.guard:
             if self.first is None or self.last is None:
@@ -332,7 +340,7 @@ class Listener:
             return
         with self.guard:
             self.first = self.last = None
-        self.synced = now
+        self.synced, self.synced_wall = now, time.time()
         argv = [*self.prefix, "--json", "--max-runtime", LISTEN_SYNC_RUNTIME]
         result = invoke([*argv, "archive", "sync"], self.parser)
         if result["exit_code"] != 0:
