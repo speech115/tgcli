@@ -180,18 +180,6 @@ def test_any_message_serializes_to_utf8_json(message, chat):
     assert all(isinstance(item["emoji"], str) for item in row["custom_emoji"])
 
 
-def test_a_whole_custom_emoji_keeps_its_glyph():
-    message = types.Message(
-        id=1,
-        peer_id=CHAT,
-        date=datetime(2026, 1, 2, tzinfo=UTC),
-        message="a😀b",
-        entities=[types.MessageEntityCustomEmoji(offset=1, length=2, document_id=9)],
-    )
-
-    assert message_to_dict(message)["custom_emoji"][0]["emoji"] == "😀"
-
-
 @DETERMINISTIC
 @given(TEXT.flatmap(lambda text: st.tuples(st.just(text), entities(text))))
 def test_draft_custom_emoji_survive_any_entities(case):

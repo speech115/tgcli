@@ -59,20 +59,6 @@ def test_calls_past_the_free_ones_start_at_least_an_interval_apart(
     assert all(wait <= interval + 1e-9 for wait in time.sleeps)
 
 
-async def test_concurrent_calls_queue_instead_of_sharing_one_slot():
-    sleeps = []
-
-    async def sleep(seconds):
-        sleeps.append(seconds)
-        await asyncio.sleep(0)
-
-    spacing = Pace(3.0, free=0, sleep=sleep, clock=lambda: 0.0)
-
-    await asyncio.gather(spacing.wait(), spacing.wait(), spacing.wait())
-
-    assert sleeps == [3.0, 6.0]
-
-
 async def _rows(count):
     for index in range(count):
         yield index

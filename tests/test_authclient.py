@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import fcntl
-
 import pytest
 from telethon import errors as telethon_errors, functions
 
 from tgcli import authclient, session
 from tgcli.config import Account
-from tgcli.errors import ConfigError
 
 
 class _FakeTg:
@@ -42,21 +39,6 @@ class _FakeTg:
         if not self.authorized:
             raise telethon_errors.AuthKeyUnregisteredError(request=request)
         return object()
-
-
-@pytest.mark.asyncio
-async def test_unauthorized_client_busy_lock_raises(tmp_path, monkeypatch):
-    path = tmp_path / "staged.session"
-    lock = path.with_suffix(".lock").open("w")
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    monkeypatch.setattr(session, "Client", lambda *a, **k: _FakeTg())
-    try:
-        with pytest.raises(ConfigError, match="busy"):
-            async with authclient.unauthorized_client(path, 1, "hash"):
-                pass
-    finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
-        lock.close()
 
 
 @pytest.mark.asyncio

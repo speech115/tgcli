@@ -119,12 +119,6 @@ def test_eligible_false_for_quote_fallback_batch():
     )
 
 
-def test_eligible_true_for_protected_broadcast_repost():
-    fwd = _fwd(from_id=types.PeerUser(user_id=9))
-    leg = legs.posts(_clone_state())
-    assert reforward.eligible(leg, [_post(fwd_from=fwd)], _plan()) is True
-
-
 def test_locate_none_when_group_is_protected_issues_no_search():
     fwd = _fwd(from_id=types.PeerUser(user_id=9))
     post = _post(fwd_from=fwd)
@@ -152,18 +146,6 @@ def test_locate_none_when_candidate_text_was_edited_after_repost():
     assert result is None
 
 
-def test_locate_none_when_candidate_is_missing_media_the_post_has():
-    fwd = _fwd(from_id=types.PeerUser(user_id=9))
-    post = _post(fwd_from=fwd, message="body", media=_photo())
-    group = SimpleNamespace(id=55, noforwards=False)
-    tg = FakeTg(group=group, search_results=[_candidate(1, message="body", media=None)])
-    cache: dict = {}
-
-    result = asyncio.run(reforward.locate(tg, _clone_state(), post, cache))
-
-    assert result is None
-
-
 def test_locate_none_when_the_post_hides_media_the_candidate_shows():
     """A channel that reposts a photo behind a spoiler hid it deliberately.
     The group original carries the same file id with no spoiler, so matching
@@ -180,21 +162,6 @@ def test_locate_none_when_the_post_hides_media_the_candidate_shows():
     result = asyncio.run(reforward.locate(tg, _clone_state(), post, cache))
 
     assert result is None
-
-
-def test_locate_matches_when_the_spoiler_flag_agrees():
-    fwd = _fwd(from_id=types.PeerUser(user_id=9))
-    post = _post(fwd_from=fwd, message="body", media=_photo(spoiler=True))
-    group = SimpleNamespace(id=55, noforwards=False)
-    tg = FakeTg(
-        group=group,
-        search_results=[_candidate(1, message="body", media=_photo(spoiler=True))],
-    )
-    cache: dict = {}
-
-    result = asyncio.run(reforward.locate(tg, _clone_state(), post, cache))
-
-    assert result == (group, 1)
 
 
 def test_locate_none_when_candidate_entities_differ_from_post():

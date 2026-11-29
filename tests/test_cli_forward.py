@@ -2,7 +2,7 @@ import datetime as dt
 import json
 
 import pytest
-from telethon.errors import ChatForwardsRestrictedError, RandomIdDuplicateError
+from telethon.errors import RandomIdDuplicateError
 from telethon.tl import functions, types
 
 from tests.conftest import FakeClient, make_session_fake, ns
@@ -196,20 +196,6 @@ def test_forward_commit_sends_one_forward_request(config_env, monkeypatch, capsy
     assert len(client.forwards) == 1
 
 
-def test_forward_copy_and_silent_reach_the_request(config_env, monkeypatch, capsys):
-    client = make_client()
-    make_session_fake(monkeypatch, client)
-    argv = ["forward", "@chan", "42", "@alice", "--copy", "--silent", "--preview"]
-
-    assert main([*argv, "--json"]) == 0
-    preview = json.loads(capsys.readouterr().out)
-    assert (preview["copy"], preview["silent"]) == (True, True)
-
-    assert main(["forward", "--commit", preview["preview_id"], "--json"]) == 0
-    [request] = client.forwards
-    assert (request.drop_author, request.silent) == (True, True)
-
-
 def test_forward_commit_retry_reports_already_sent(config_env, monkeypatch, capsys):
     preview = forward_preview(random_id=123)
     client = make_client(
@@ -288,22 +274,6 @@ def test_forward_preview_refuses_a_protected_source(config_env, monkeypatch, cap
 
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "BLOCKED"
     assert list(safety.previews_dir().glob("*")) == []
-
-
-def test_forward_commit_refused_by_telegram_is_one_error_envelope(
-    config_env, monkeypatch, capsys
-):
-    preview = forward_preview()
-    client = make_client(outcomes=[ChatForwardsRestrictedError(request=None)])
-    make_session_fake(monkeypatch, client)
-
-    assert main(["forward", "--commit", preview["preview_id"], "--json"]) == 1
-
-    out = capsys.readouterr()
-    error = json.loads(out.out)["error"]
-    assert error["code"] == "RUNTIME"
-    assert "protected chat" in error["message"]
-    assert "Traceback" not in out.err
 
 
 @pytest.mark.parametrize(

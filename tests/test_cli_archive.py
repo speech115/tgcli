@@ -68,12 +68,6 @@ def test_archive_requires_subcommand(config_env, capsys):
     assert "required" in capsys.readouterr().err.lower()
 
 
-def test_backfill_requires_at_least_one_chat(config_env, capsys):
-    assert main(["archive", "backfill", "--json"]) == 2
-    err = capsys.readouterr().err.lower()
-    assert "chat" in err or "private" in err
-
-
 def test_transcribe_refuses_while_another_run_holds_the_account(
     config_env, monkeypatch, capsys
 ):

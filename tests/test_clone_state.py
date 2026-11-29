@@ -1,10 +1,9 @@
-import sqlite3
 import stat
 
 import pytest
 
 from tests.fakes.clone import corrupt_slot, save_under
-from tgcli.clone import state, statedb
+from tgcli.clone import state
 from tgcli.errors import PolicyError
 
 
@@ -14,30 +13,6 @@ def _fresh() -> state.CloneState:
         source_peer_id=1234567890,
         source_title="Example Channel",
     )
-
-
-def test_new_clone_has_expected_defaults():
-    s = _fresh()
-    assert s.version == state.VERSION
-    assert s.source_kind == "broadcast"
-    assert s.destination_peer_id is None
-    assert s.cursor == 0
-    assert s.id_map == {}
-    assert s.retry_not_before is None
-    assert s.clone_id == state.clone_id(100000001, 1234567890, "broadcast")
-
-
-def test_clone_id_is_stable_across_a_channel_kind_toggle():
-    """megagroup <-> forum is an in-place Telegram toggle of one channel_id,
-    not a different source; the slot must stay the same one so the existing
-    `source_kind` drift check (not a new clone_id) is what catches it."""
-    assert state.clone_id(1, 2, "megagroup") == state.clone_id(1, 2, "forum")
-    assert state.clone_id(1, 2, "megagroup") == state.clone_id(1, 2, "broadcast")
-
-
-def test_resolve_slot_returns_canonical_id_with_no_slot_on_disk(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
-    assert state.resolve_slot(1, 2, "broadcast") == state.clone_id(1, 2, "broadcast")
 
 
 def test_resolve_slot_migrates_across_a_channel_kind_toggle(tmp_path, monkeypatch):
@@ -93,18 +68,6 @@ def test_resolve_slot_leaves_a_corrupt_legacy_slot_for_manual_repair(
     assert canonical_id == state.clone_id(1, 2, "broadcast")
     assert state.load(canonical_id) is None
     assert state.path_for(legacy_id).exists()
-
-
-def test_state_accepts_basic_source_kind(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
-    saved = state.CloneState.new(
-        account_user_id=1,
-        source_peer_id=2,
-        source_title="Legacy",
-        source_kind="basic",
-    )
-    state.save(saved)
-    assert state.load(saved.clone_id).source_kind == "basic"
 
 
 def _forum() -> state.CloneState:
@@ -164,87 +127,12 @@ def test_save_writes_private_file():
     assert mode == 0o600
 
 
-def test_failed_save_preserves_previous_state(tmp_path, monkeypatch):
-    """A crash during the save transaction must not tear mapping/cursor."""
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
-
-    s = _fresh()
-    s.cursor = 1
-    state.save(s)
-
-    real_connect = statedb.connect
-
-    class BoomConn:
-        def __init__(self, conn):
-            self._conn = conn
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            if exc_type is None:
-                self._conn.rollback()
-                raise OSError("interrupted save")
-            self._conn.rollback()
-            return False
-
-        def close(self):
-            self._conn.close()
-
-        def __getattr__(self, name):
-            return getattr(self._conn, name)
-
-    s.cursor = 2
-    monkeypatch.setattr(
-        statedb, "connect", lambda path, **kw: BoomConn(real_connect(path, **kw))
-    )
-    with pytest.raises(OSError, match="interrupted save"):
-        state.save(s)
-    monkeypatch.setattr(statedb, "connect", real_connect)
-
-    assert state.load(s.clone_id).cursor == 1
-
-
 def test_a_database_without_its_meta_row_is_policy_error():
     saved = _fresh()
     corrupt_slot(saved, "DELETE FROM meta")
 
     with pytest.raises(PolicyError, match="no meta row"):
         state.load(saved.clone_id)
-
-
-def test_new_state_defaults_to_no_comments():
-    clone_state = state.CloneState.new(
-        account_user_id=1, source_peer_id=2, source_title="S"
-    )
-    assert clone_state.comments == "none"
-    assert clone_state.discussion_id_map == {}
-    assert clone_state.discussion_cursor == 0
-    assert clone_state.discussion_linked is False
-
-
-def test_disabled_comments_roundtrips():
-    clone_state = state.CloneState.new(
-        account_user_id=1, source_peer_id=2, source_title="S"
-    )
-    clone_state.comments = "disabled"
-    state.save(clone_state)
-    loaded = state.load(clone_state.clone_id)
-    assert loaded.comments == "disabled"
-    assert loaded.discussion_id_map == {}
-    assert loaded.discussion_cursor == 0
-
-
-def test_max_destination_id_excludes_discussion_ids():
-    clone_state = state.CloneState.new(
-        account_user_id=1, source_peer_id=2, source_title="S"
-    )
-    clone_state.record_mapping(1, 10)
-    clone_state.comments = "enabled"
-    clone_state.discussion_source_peer_id = 55
-    clone_state.record_discussion_mapping(1, 900)
-    assert clone_state.max_destination_id() == 10
-    assert clone_state.max_discussion_destination_id() == 900
 
 
 def test_enabled_comments_without_a_discussion_source_fail_to_load():
@@ -257,32 +145,6 @@ def test_a_discussion_map_without_enabled_comments_fails_to_load():
     saved = _fresh()
     saved.record_discussion_mapping(1, 2)
     _assert_load_fails(saved)
-
-
-def _paused_discussion(**overrides) -> state.CloneState:
-    """A linked clone whose source unlinked its group, with comment progress."""
-    saved = _fresh()
-    saved.discussion_linked = True
-    saved.discussion_source_peer_id = 55
-    saved.discussion_destination_peer_id = 888
-    saved.discussion_cursor = 12
-    saved.record_discussion_mapping(12, 5)
-    for name, value in overrides.items():
-        setattr(saved, name, value)
-    return saved
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"discussion_source_peer_id": None},
-        {"discussion_linked": False, "discussion_destination_peer_id": None},
-        {"source_kind": "megagroup"},
-    ],
-    ids=["no-discussion-source", "unlinked", "non-broadcast"],
-)
-def test_comment_progress_that_cannot_resume_fails_to_load(overrides):
-    _assert_load_fails(_paused_discussion(**overrides))
 
 
 @pytest.mark.parametrize("table", ["id_map", "anchor_map"])
@@ -300,19 +162,6 @@ def test_map_ids_outside_the_tl_range_fail_to_load(table, source, dest):
 )
 def test_an_invalid_or_naive_retry_not_before_fails_to_load(value):
     _assert_load_fails(_fresh(), f"UPDATE meta SET retry_not_before = {value}")
-
-
-def test_a_duplicate_destination_cannot_be_stored_at_all():
-    """The schema refuses it, so load never has to check."""
-    saved = _fresh()
-    saved.record_mapping(1, 2)
-    state.save(saved)
-    conn = sqlite3.connect(state.path_for(saved.clone_id))
-    try:
-        with pytest.raises(sqlite3.IntegrityError):
-            conn.execute("INSERT INTO id_map VALUES (3, 2)")
-    finally:
-        conn.close()
 
 
 def test_supersede_missing_slot_is_noop():

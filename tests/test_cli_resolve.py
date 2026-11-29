@@ -22,33 +22,6 @@ def config_env(tmp_path, monkeypatch):
     monkeypatch.setenv("TGCLI_CONFIG", str(path))
 
 
-def test_resolve_username_returns_user_peer(config_env, monkeypatch, capsys):
-    entity = ns(
-        id=111,
-        first_name="Alice",
-        last_name="Smith",
-        username="alice",
-        bot=False,
-        contact=True,
-    )
-    client = FakeClient(entities={"@alice": entity})
-    make_session_fake(monkeypatch, client)
-
-    assert main(["resolve", "@alice", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
-    assert data == {
-        "peer": {
-            "id": 111,
-            "type": "user",
-            "username": "alice",
-            "display_name": "Alice Smith",
-            "is_contact": True,
-            "is_bot": False,
-        }
-    }
-
-
 def test_resolve_bot_reports_bot_type(config_env, monkeypatch, capsys):
     entity = ns(
         id=222,

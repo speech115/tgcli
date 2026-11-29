@@ -15,7 +15,7 @@ from tests.fakes.media import (
 from tgcli import session
 from tgcli.cli import main
 from tgcli.commands import media as media_cmd
-from tgcli.errors import ConfigError, NotFoundError
+from tgcli.errors import ConfigError, NotFoundError, PolicyError
 
 SAMPLE = """
 default_account = "main"
@@ -82,10 +82,10 @@ def test_media_download_missing_explicit_id_continues_with_filters(
     assert data["failed"] == [{"message_id": 10, "error": "message not found: 10"}]
 
 
-def _bulk_download_fake(tmp_path, missing=()):
+def _bulk_download_fake(tmp_path, failing):
     async def fake_download(tg, source, account_alias, **kwargs):
-        if source.message_id in missing:
-            raise NotFoundError("missing")
+        if source.message_id in failing:
+            raise failing[source.message_id]
         path = tmp_path / f"{source.message_id}.bin"
         path.write_bytes(b"x")
         return {
@@ -103,6 +103,32 @@ async def _fake_resolve(tg, source, account_alias):
     return ns(id=5), media_cmd._DownloadTarget(
         media=None, filename=f"{source.message_id}.bin", size=None
     )
+
+
+@pytest.mark.parametrize(
+    ("error", "exit_code", "downloaded"),
+    [
+        (NotFoundError("missing"), 4, [10, 12]),
+        (PolicyError("blocked"), 2, [10]),
+        (telethon_errors.FloodWaitError(request=None, capture=7), 5, [10]),
+        (OSError("disk full"), 1, [10]),
+    ],
+)
+def test_media_download_bulk_reports_each_failure_and_keeps_successes(
+    config_env, monkeypatch, tmp_path, capsys, error, exit_code, downloaded
+):
+    """A not-found message is skipped; any other failure stops the batch."""
+    make_session_fake(monkeypatch, FakeClient(entities={"@chan": ns(id=5, title="C")}))
+    monkeypatch.setattr(
+        media_cmd, "download_media", _bulk_download_fake(tmp_path, {11: error})
+    )
+    monkeypatch.setattr(media_cmd, "resolve_message", _fake_resolve)
+
+    argv = ["--json", "media", "download", "@chan", "--message-ids", "10,11,12"]
+    assert main([*argv, "--output", str(tmp_path)]) == exit_code
+    data = json.loads(capsys.readouterr().out)
+    assert [item["message_id"] for item in data["items"]] == downloaded
+    assert data["failed"] == [{"message_id": 11, "error": str(error)}]
 
 
 def test_media_download_rejects_over_100_ids(config_env, monkeypatch):

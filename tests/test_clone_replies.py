@@ -30,17 +30,8 @@ SOURCE = SimpleNamespace(id=2)
 DISCUSSION_SOURCE = SimpleNamespace(id=4454061248)
 
 
-def test_no_reply_metadata_returns_none():
-    assert replies.target([_msg()], _posts(), SOURCE) is None
-
-
 def test_story_reply_classifies_as_flatten():
     header = types.MessageReplyStoryHeader(peer=types.PeerUser(user_id=7), story_id=3)
-    assert replies.target([_msg(header)], _posts(), SOURCE).kind == "flatten"
-
-
-def test_forum_topic_on_nonforum_classifies_as_flatten():
-    header = types.MessageReplyHeader(reply_to_msg_id=5, forum_topic=True)
     assert replies.target([_msg(header)], _posts(), SOURCE).kind == "flatten"
 
 

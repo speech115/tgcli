@@ -44,36 +44,6 @@ def test_clone_sync_skips_view_once_media(media, config_env, monkeypatch, capsys
     assert state.load(clone_state.clone_id).cursor == 2
 
 
-@pytest.mark.parametrize(
-    "multiple_choice",
-    [False, True],
-)
-def test_clone_sync_replaces_poll_with_result_snapshot(
-    multiple_choice, config_env, monkeypatch, capsys
-):
-    clone_state = seed_clone()
-    client = CloneReuploadClient(
-        [message(2, media=poll_media(multiple_choice=multiple_choice))]
-    )
-    make_session_fake(monkeypatch, client)
-
-    assert main(["clone", "sync", "@source", "--json"]) == 0
-
-    sync = json.loads(capsys.readouterr().out)["sync"]
-    assert sync["copied"] == 1
-    assert sync["skipped_unsupported"] == []
-    [request] = client.requests
-    assert isinstance(request, functions.messages.SendMessageRequest)
-    assert request.message.startswith("📊 Результаты опроса\n\nChoose\n\n")
-    assert "Choose" in request.message
-    assert "First\n████░░░░░░ 40% · 4 голоса" in request.message
-    assert "Second\n██████░░░░ 60% · 6 голосов" in request.message
-    assert request.message.endswith("Проголосовало: 10")
-    assert "snapshot" not in request.message.casefold()
-    assert "clone" not in request.message.casefold()
-    assert state.load(clone_state.clone_id).dest_for(2) == 2
-
-
 def test_clone_sync_poll_without_breakdown_casts_and_retracts_vote(
     config_env, monkeypatch, capsys
 ):

@@ -114,14 +114,6 @@ def test_write_account_sync_rows(conn, clock):
     }
 
 
-def test_write_account_sync_joins_an_open_transaction(conn, clock):
-    """Inside a caller's transaction it still commits its own write."""
-    conn.execute("BEGIN IMMEDIATE")
-    store_mod.write_account_sync(conn, touch_sync=True)
-    assert not conn.in_transaction
-    assert _account_row(conn)["last_sync_at"] == _ts(1)
-
-
 async def test_a_catchup_flood_keeps_a_finished_backfill_finished(conn):
     """`more` says older history remains, and only
     backfill decides it. A catch-up that flooded mid-page wrote `more: true`

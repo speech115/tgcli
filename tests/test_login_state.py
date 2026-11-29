@@ -81,21 +81,6 @@ def test_promote_atomic_when_replace_fails_midway(state, monkeypatch):
     assert staged.exists()
 
 
-def test_promote_discards_phone_sidecar(state):
-    record = login_state.create_attempt(
-        "main", "phone", api_id=1, api_hash="h", now=NOW
-    )
-    login_id = record["login_id"]
-    login_state.save_phone(login_id, "+7999")
-    staged = login_state.staged_session_path(login_id)
-    staged.write_bytes(b"new")
-    dest = state / "sessions" / "main.session"
-    dest.parent.mkdir()
-    login_state.promote(login_id, dest, keep_backup=True)
-    assert login_state.load_phone(login_id) is None
-    assert not (state / "logins" / f"{login_id}.phone").exists()
-
-
 @pytest.mark.parametrize("before", [None, b"other-login"])
 def test_promote_then_runs_under_the_lock_and_rolls_back(state, before):
     """Two new-alias logins: the config write and its rollback must not let

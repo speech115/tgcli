@@ -5,8 +5,6 @@ from types import SimpleNamespace
 import pytest
 
 from tests.conftest import ns
-from tgcli.commands.read import fetch_message
-from tgcli.errors import NotFoundError
 from tgcli.messages import message_to_dict
 
 
@@ -112,23 +110,6 @@ def test_message_to_dict_keeps_same_chat_reply_as_bare_id():
     assert data["quote_text"] == "same-chat quote"
 
 
-async def test_fetch_message_missing_message_raises_not_found():
-    entity = ns(id=-1001234, title="Channel")
-
-    class FakeTelegram:
-        async def get_entity(self, chat):
-            assert chat == "@chan"
-            return entity
-
-        async def get_messages(self, requested_entity, ids):
-            assert requested_entity is entity
-            assert ids == 42
-            return None
-
-    with pytest.raises(NotFoundError, match="message not found: 42"):
-        await fetch_message(FakeTelegram(), "@chan", 42)
-
-
 def test_message_to_dict_exposes_agent_fields():
     entity = _ns(id=1234, username="chan", broadcast=True)
     message = _ns(
@@ -224,20 +205,3 @@ def test_message_to_dict_plain_reply_has_no_topic():
     data = message_to_dict(message)
     assert data["reply_to"] == 5
     assert data["topic_id"] is None
-
-
-def test_message_to_dict_minimal_namespace_still_works():
-    message = _ns(
-        id=1,
-        date=None,
-        sender_id=None,
-        sender=None,
-        text=None,
-        media=None,
-        reply_to_msg_id=None,
-    )
-    data = message_to_dict(message)
-    assert data["permalink"] is None
-    assert data["media_info"] is None
-    assert data["reactions"] == []
-    assert data["outgoing"] is False

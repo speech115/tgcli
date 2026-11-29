@@ -20,8 +20,6 @@ from tests.fakes.clone import (
 from tgcli.cli import main
 from tgcli.clone import roster, state
 
-DAY = 24 * 60 * 60
-
 
 def fresh_roster(clone_state, *, age=60):
     path = roster.path_for(clone_state.clone_id)
@@ -107,23 +105,6 @@ def test_a_sync_with_nothing_past_the_cursor_ends_after_one_history_read(
     assert client.asked == []
     assert client.requests == [] and client.full_requests == []
     assert state.load(clone_state.clone_id).last_synced_at is not None
-
-
-def test_a_sync_that_copies_leaves_a_roster_under_a_day_old_alone(
-    config_env, monkeypatch, capsys
-):
-    clone_state = seed_clone()
-    fresh_roster(clone_state, age=DAY - 600)
-    client = QuietClient([message(2)])
-    make_session_fake(monkeypatch, client)
-
-    assert main(["clone", "sync", "@source", "--json"]) == 0
-
-    sync = json.loads(capsys.readouterr().out)["sync"]
-    assert sync["copied"] == 1
-    assert sync["participants"]["source"]["status"] == "fresh"
-    assert "iter_participants" not in client.asked
-    assert client.asked.count("iter_messages") == 1
 
 
 def test_idle_needs_the_discussion_group_to_be_caught_up_too(

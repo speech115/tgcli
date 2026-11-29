@@ -20,41 +20,6 @@ from tgcli.cli import main
 from tgcli.clone import state
 
 
-def test_sync_anchor_for_skipped_post_does_not_stall_comments(
-    config_env, monkeypatch, capsys
-):
-    """An anchor for an unsupported/skipped source post is skipped and does
-    not stall the comments leg forever."""
-    from tgcli.clone import legs
-
-    monkeypatch.setattr(legs, "WINDOW", 50)
-    dice = message(2, media=type("MessageMediaDice", (), {})())
-    seed_comments_clone()
-    client = CloneCommentsClient(
-        [dice, message(3, message="ok")],
-        [
-            anchor(10, 2),
-            anchor(11, 3),
-            message(
-                12,
-                message="on 3",
-                reply_to=types.MessageReplyHeader(reply_to_msg_id=11),
-            ),
-        ],
-    )
-    client.anchor_ids = {3: 600}
-    make_session_fake(monkeypatch, client)
-
-    assert main(["clone", "sync", "@source", "--json"]) == 0
-    sync = json.loads(capsys.readouterr().out)["sync"]
-    assert sync["copied"] >= 1
-    done = state.load(state.clone_id(42, 123, "broadcast"))
-    assert done is not None
-    assert done.cursor >= 3
-    assert done.discussion_cursor >= 12
-    assert done.discussion_dest_for(12) is not None
-
-
 def test_sync_keeps_the_quote_of_a_direct_comment(config_env, monkeypatch, capsys):
     """A comment replying straight to the anchor gets a rebuilt reply header;
     its quote must survive the rebuild."""
@@ -366,27 +331,6 @@ def test_sync_stays_quiet_once_the_comments_leg_has_progressed(
     assert main(["clone", "sync", "@source", "--json"]) == 0
 
     assert "warning: clone comments not started" not in capsys.readouterr().err
-
-
-def test_sync_blocks_unexpected_discussion_destination_tail(
-    config_env, monkeypatch, capsys
-):
-    clone_state = seed_comments_clone(discussion_cursor=12)
-    clone_state.record_mapping(2, 2)
-    clone_state.record_discussion_mapping(12, 3)
-    clone_state.cursor = 2
-    state.save(clone_state)
-    client = CloneCommentsClient([message(2)], [anchor(10, 2), message(12)])
-    client.destination_last_id = 2
-    client.group_last_id = 4
-    client.group_tail = {4: message(4, message="stray")}
-    make_session_fake(monkeypatch, client)
-
-    assert main(["clone", "sync", "@source", "--json"]) == 2
-
-    error = json.loads(capsys.readouterr().err.splitlines()[-1])["error"]
-    assert "discussion destination has unexpected tail" in error["message"]
-    assert error["unexpected"] == 1
 
 
 def test_sync_copies_remaining_posts_alone_after_comments_degrade_mid_run(

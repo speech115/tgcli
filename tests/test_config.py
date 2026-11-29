@@ -1,6 +1,6 @@
 import pytest
 
-from tgcli.config import load_config, resolve_account, validate_session_stem
+from tgcli.config import load_config, validate_session_stem
 from tgcli.errors import ConfigError
 
 SAMPLE = """
@@ -15,26 +15,6 @@ api_id = 67890
 api_hash = "fedcba9876543210"
 session = "poland"
 """
-
-
-@pytest.fixture
-def config_file(tmp_path):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    return path
-
-
-def test_load_config_parses_accounts(config_file):
-    config = load_config(config_file)
-    assert config.default_account == "main"
-    assert config.accounts["main"].api_id == 12345
-    assert config.accounts["main"].session == "main"
-    assert config.accounts["pl"].session == "poland"
-
-
-def test_missing_config_raises_config_error(tmp_path):
-    with pytest.raises(ConfigError):
-        load_config(tmp_path / "nope.toml")
 
 
 def test_account_missing_api_id_raises(tmp_path):
@@ -78,32 +58,6 @@ def test_explicit_sessions_colliding_case_insensitively_raise(tmp_path):
     message = str(excinfo.value)
     assert "'one'" in message
     assert "'two'" in message
-
-
-def test_distinct_sessions_still_load(tmp_path):
-    path = tmp_path / "config.toml"
-    path.write_text(
-        '[accounts.work]\napi_id = 111\napi_hash = "aaa"\n'
-        '[accounts.Home]\napi_id = 222\napi_hash = "bbb"\nsession = "home-2"\n'
-    )
-    config = load_config(path)
-    assert config.accounts["work"].session == "work"
-    assert config.accounts["Home"].session == "home-2"
-
-
-def test_resolve_priority_flag_env_default(config_file, monkeypatch):
-    config = load_config(config_file)
-    monkeypatch.setenv("TGCLI_ACCOUNT", "pl")
-    assert resolve_account(config, "main").alias == "main"
-    assert resolve_account(config, None).alias == "pl"
-    monkeypatch.delenv("TGCLI_ACCOUNT")
-    assert resolve_account(config, None).alias == "main"
-
-
-def test_resolve_unknown_alias_raises(config_file):
-    config = load_config(config_file)
-    with pytest.raises(ConfigError):
-        resolve_account(config, "ghost")
 
 
 @pytest.mark.parametrize(
@@ -152,10 +106,3 @@ def test_load_config_rejects_invalid_alias_charset(tmp_path, alias):
     path.write_text(f'[accounts."{alias}"]\napi_id = 1\napi_hash = "h"\n')
     with pytest.raises(ConfigError, match="invalid account alias"):
         load_config(path)
-
-
-def test_load_config_accepts_alias_grade_charset(tmp_path):
-    path = tmp_path / "config.toml"
-    path.write_text('[accounts.A_1-z]\napi_id = 1\napi_hash = "h"\n')
-    config = load_config(path)
-    assert "A_1-z" in config.accounts

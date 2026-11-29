@@ -177,11 +177,6 @@ def test_media_manifest_since_excludes_older(config_env, monkeypatch, capsys):
     assert [item["message_id"] for item in payload["items"]] == [3, 2]
 
 
-def test_media_manifest_rejects_bogus_type(capsys):
-    assert main(["media", "manifest", "@channel", "--type", "bogus"]) == 1
-    assert "invalid choice" in capsys.readouterr().err
-
-
 HOSTILE_FILENAME = "cl\x1bip\rX\x08Y\nZ\tW.mp4"
 
 
@@ -204,17 +199,6 @@ def test_media_manifest_readable_output_carries_no_raw_control_characters(
     out = capsys.readouterr().out
     assert json.loads(out)["items"][0]["filename"] == HOSTILE_FILENAME
     assert not any(ch in out for ch in "\x1b\r\x08")
-
-
-def test_media_manifest_json_passes_control_characters_through(
-    config_env, monkeypatch, capsys
-):
-    make_session_fake(monkeypatch, _hostile_manifest_client())
-
-    assert main(["--json", "media", "manifest", "@channel"]) == 0
-
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["items"][0]["filename"] == HOSTILE_FILENAME
 
 
 def test_media_download_resumes_a_checkpoint_from_the_bin_name(

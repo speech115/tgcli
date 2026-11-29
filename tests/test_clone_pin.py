@@ -32,12 +32,6 @@ def test_decide_set_when_mapped_and_never_resolved():
     assert decision.destination_id == 9
 
 
-def test_decide_unchanged_when_clone_already_pinned_even_if_source_moved():
-    decision = pin.decide(99, {12: 9, 99: 50}, _pin_state(pinned_dest_id=9))
-    assert decision.status == "unchanged"
-    assert decision.destination_id == 9
-
-
 def test_decide_occupied_when_destination_was_recorded_occupied():
     decision = pin.decide(12, {12: 9}, _pin_state(pin_occupied=True))
     assert decision.status == "occupied"

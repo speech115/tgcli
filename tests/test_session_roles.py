@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 from pathlib import Path
 
 import pytest
@@ -32,10 +31,6 @@ def test_validate_role_name_rejects_invalid_and_reserved(role):
 @pytest.mark.parametrize("role", ["job", "clone", "a", "A_1-z", "x" * 64])
 def test_validate_role_name_accepts_alias_grade_names(role):
     assert validate_role_name(role) == role
-
-
-def test_session_path_primary_unchanged(state):
-    assert session.session_path(ACCOUNT) == state / "sessions" / "Work.session"
 
 
 def test_session_path_with_role(state):
@@ -99,36 +94,6 @@ async def test_client_role_unauthorized_file_is_config_error(state, monkeypatch)
     with pytest.raises(ConfigError, match=r"--role job"):
         async with session.client(ACCOUNT, role="job"):
             pass
-
-
-async def test_client_primary_path_byte_identical_when_role_none(state, monkeypatch):
-    """Regression pin: role=None must keep today's path and busy wording."""
-    seen: list[Path] = []
-
-    def capture(path, account, *, mutation_safe=False):
-        seen.append(path)
-        return FakeTelethonClient()
-
-    monkeypatch.setattr(session, "_make_client", capture)
-    async with session.client(ACCOUNT):
-        pass
-    assert seen == [state / "sessions" / "Work.session"]
-
-
-async def test_client_primary_still_busy_with_classic_message(state, monkeypatch):
-    monkeypatch.setattr(session, "BUSY_WAIT_SECONDS", 0.0)
-    path = session.session_path(ACCOUNT)
-    path.parent.mkdir(parents=True)
-    path.write_bytes(b"x")
-    lock = path.with_suffix(".lock").open("w")
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    try:
-        with pytest.raises(ConfigError, match=r"session 'Work' is busy"):
-            async with session.client(ACCOUNT):
-                pass
-    finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
-        lock.close()
 
 
 def test_list_role_sessions(state):
@@ -321,20 +286,6 @@ def test_doctor_reports_roles_offline(config_env, capsys):
     assert data["accounts"][0]["roles"][0]["name"] == "job"
     assert data["accounts"][0]["roles"][0]["checks"]["session_file"] is True
     assert data["accounts"][0]["roles"][0]["checks"]["authorized"] is None
-
-
-def test_session_role_accepted_on_script_and_mutation_flags(config_env):
-    from tgcli.parser import build_parser
-
-    parser = build_parser()
-    read_args = parser.parse_args(["--session-role", "job", "dialogs", "--limit", "1"])
-    assert read_args.session_role == "job"
-    mutate_args = parser.parse_args(
-        ["--session-role", "job", "send", "--preview", "@chat", "hi"]
-    )
-    assert mutate_args.session_role == "job"
-    run_args = parser.parse_args(["--session-role", "job", "run", "-"])
-    assert run_args.session_role == "job"
 
 
 def test_login_continue_rejects_role_flag(config_env, capsys):

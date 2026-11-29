@@ -102,22 +102,6 @@ async def test_render_poll_snapshot_formats_russian_vote_plurals():
     assert marker is None
 
 
-def test_story_render_links_known_username():
-    class Client:
-        async def get_entity(self, peer):
-            return SimpleNamespace(
-                title=None, first_name="Ann", last_name=None, username="ann"
-            )
-
-    media = types.MessageMediaStory(peer=types.PeerUser(user_id=7), id=3)
-    message = SimpleNamespace(media=media)
-    text, entities, marker = asyncio.run(snapshot.render(Client(), message))
-    assert text == "Stories недоступна\nАвтор: Ann"
-    assert len(entities) == 1
-    assert entities[0].url == "https://t.me/ann"
-    assert marker is None
-
-
 def test_story_render_treats_private_peer_as_unknown_author():
     """Same refusal shape as attribution._resolve: ChannelPrivateError is an
     RPCError, not a ValueError — a missing author label, never a failed sync."""

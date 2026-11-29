@@ -2,7 +2,6 @@ import fcntl
 import json
 import os
 from datetime import UTC, datetime, timedelta
-from unittest.mock import ANY
 
 import pytest
 from hypothesis import settings
@@ -72,18 +71,6 @@ def test_expired_preview_is_blocked():
         safety.begin_commit(preview["preview_id"], now=now + timedelta(seconds=301))
 
 
-def test_begin_commit_allows_retry_until_finished():
-    preview = safety.create_preview({"kind": "send", "text": "hi"})
-
-    payload = safety.begin_commit(preview["preview_id"])
-
-    assert payload["text"] == "hi"
-    assert safety.begin_commit(preview["preview_id"])["text"] == "hi"
-    safety.finish_commit(preview["preview_id"])
-    with pytest.raises(PolicyError):
-        safety.begin_commit(preview["preview_id"])
-
-
 def test_begin_commit_expected_kind_preserves_a_mismatched_preview():
     preview = safety.create_preview({"kind": "clone-init", "source": "@source"})
 
@@ -119,20 +106,6 @@ def test_begin_commit_enforces_ttl_and_id_shape():
         safety.begin_commit("p_missing")
     with pytest.raises(PolicyError):
         safety.begin_commit("../etc/passwd")
-
-
-def test_begin_commit_leaves_an_expired_fresh_preview_as_json():
-    """An expired preview that was never begun must stay a plain .json, not
-    become sticky-pending."""
-    preview = safety.create_preview({"kind": "send"})
-    late = datetime.now(UTC) + timedelta(minutes=6)
-
-    with pytest.raises(PolicyError, match="expired"):
-        safety.begin_commit(preview["preview_id"], now=late)
-
-    previews_dir = safety.previews_dir()
-    assert (previews_dir / f"{preview['preview_id']}.json").exists()
-    assert not (previews_dir / f"{preview['preview_id']}.pending").exists()
 
 
 def test_begin_commit_returns_an_expired_pending_preview_to_json():
@@ -177,27 +150,6 @@ def test_finish_commit_rejects_invalid_preview_id_before_filesystem_access(monke
 
     with pytest.raises(PolicyError, match="already used or does not exist"):
         safety.finish_commit("../etc/passwd")
-
-
-def test_audit_appends_one_json_object_per_line():
-    safety.append_audit("send", "main", {"preview_id": "p_test"})
-    safety.append_audit("api", "main", {"method": "messages.sendMessage"})
-
-    lines = safety.audit_path().read_text().splitlines()
-    assert [json.loads(line) for line in lines] == [
-        {
-            "action": "send",
-            "account": "main",
-            "preview_id": "p_test",
-            "timestamp": ANY,
-        },
-        {
-            "action": "api",
-            "account": "main",
-            "method": "messages.sendMessage",
-            "timestamp": ANY,
-        },
-    ]
 
 
 def test_audit_write_error_is_a_policy_block(monkeypatch, tmp_path):

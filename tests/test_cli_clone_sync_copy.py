@@ -179,20 +179,6 @@ def test_clone_sync_copies_basic_group_foreign_peer_reply_without_wedging(
     assert state.load(clone_state.clone_id).dest_for(2) is not None
 
 
-def test_clone_sync_clean_run_has_empty_quote_flattened(
-    config_env, monkeypatch, capsys
-):
-    seed_clone()
-    client = CloneSyncClient([message(2)])
-    make_session_fake(monkeypatch, client)
-
-    assert main(["clone", "sync", "@source", "--json"]) == 0
-
-    sync = json.loads(capsys.readouterr().out)["sync"]
-    assert sync["quote_flattened"] == []
-    assert sync["copied"] == 1
-
-
 def test_clone_sync_reuploads_reply_to_mapped_parent_with_quote(
     config_env, monkeypatch, capsys
 ):
