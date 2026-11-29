@@ -184,3 +184,13 @@ def test_the_listener_exits_for_new_code(env, monkeypatch):
     assert running.code == 0
     assert client.connected is False
     assert not keep.socket_path("main").exists()
+
+
+def test_a_readonly_listener_says_its_syncs_are_blocked(env, monkeypatch, capsys):
+    install(monkeypatch, ConnectingClient())
+    monkeypatch.setenv("TGCLI_READONLY", "1")
+    running = Running().start()
+    wait_for(lambda: syncs(env) == 1, "no first sync")
+    running.stop(monkeypatch)
+
+    assert "use TGCLI_NO_SEND=1" in capsys.readouterr().err

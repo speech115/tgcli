@@ -370,6 +370,8 @@ down or has lent the session out.
 - It exits when the installed code changes. Run it under launchd with
   `KeepAlive`, so the new code starts within seconds.
 - It is the keeper for its session, so no second process holds it.
+- Run it with `TGCLI_NO_SEND=1`, not `TGCLI_READONLY=1`: the archive sync is
+  a local write that `TGCLI_READONLY` blocks.
 
 ## Status and contributing
 

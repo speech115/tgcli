@@ -48,8 +48,8 @@ def _install(module) -> None:
             date=dt.datetime(2026, 11, 9, 12, 0, tzinfo=dt.UTC),
         )
     ]
-    module._make_client = lambda path, account, mutation_safe=False: Fake(
-        dialogs=dialogs
+    module._make_client = lambda path, account, mutation_safe=False, updates=False: (
+        Fake(dialogs=dialogs)
     )
 
 

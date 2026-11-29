@@ -38,7 +38,7 @@ from typing import IO, Any
 from telethon import events, utils as telethon_utils
 from telethon.tl import types
 
-from tgcli import cli, keep as keep_mod, loop, output, session
+from tgcli import cli, keep as keep_mod, loop, output, safety, session
 from tgcli.commands import archive as archive_commands
 from tgcli.config import Account, load_config, resolve_account
 from tgcli.errors import ConfigError, TgcliError
@@ -351,6 +351,11 @@ def listen(alias: str | None, role: str | None) -> int:
     name = keep_mod.key(account.session, role)
     prefix = ["--account", account.alias, *(["--session-role", role] if role else [])]
     listener = Listener(account.alias, prefix)
+    if safety.readonly_env():
+        output.note(
+            "listen: TGCLI_READONLY blocks archive sync, a local write; "
+            "use TGCLI_NO_SEND=1 to keep Telegram writes off"
+        )
     mark = keep_mod.fingerprint()
     lock = session.session_path(account, role).with_suffix(".lock")
     while keep_mod.fingerprint() == mark:
