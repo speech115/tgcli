@@ -136,21 +136,3 @@ def test_resolve_phone_not_occupied_is_not_found(config_env, monkeypatch, capsys
     assert main(["resolve", "+99500000000", "--json"]) == 4
     error = json.loads(capsys.readouterr().err)
     assert error["error"]["code"] == "NOT_FOUND"
-
-
-def test_resolve_plain_output_is_single_row(config_env, monkeypatch, capsys):
-    entity = ns(
-        id=444,
-        title="Broadcast",
-        username="broadcast",
-        broadcast=True,
-        bot=False,
-        contact=False,
-    )
-    client = FakeClient(entities={"@broadcast": entity})
-    make_session_fake(monkeypatch, client)
-
-    assert main(["resolve", "@broadcast", "--plain"]) == 0
-
-    out = capsys.readouterr().out.strip("\n")
-    assert out == "444\tchannel\tbroadcast\tBroadcast"

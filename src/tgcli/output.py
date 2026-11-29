@@ -35,12 +35,10 @@ def emit_json(data) -> None:
     sys.stdout.flush()
 
 
-def emit_plain(rows) -> None:
-    for row in rows:
-        sys.stdout.write(
-            "\t".join("" if cell is None else sanitize(str(cell)) for cell in row)
-            + "\n"
-        )
+def emit_readable(data) -> None:
+    """The same document as `--json`, indented for a person to read."""
+    text = json.dumps(data, ensure_ascii=False, default=str, indent=2)
+    sys.stdout.write(text.translate(_JSON_CONTROL_ESCAPES) + "\n")
     sys.stdout.flush()
 
 

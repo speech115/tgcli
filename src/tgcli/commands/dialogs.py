@@ -34,17 +34,3 @@ async def fetch_dialogs(
             }
         )
     return {"dialogs": dialogs, "more": more}
-
-
-def to_rows(data: dict) -> list[tuple]:
-    return [
-        (
-            dialog["id"],
-            dialog["kind"],
-            dialog["username"],
-            dialog["name"],
-            dialog["unread"],
-            dialog["mentions"],
-        )
-        for dialog in data["dialogs"]
-    ]

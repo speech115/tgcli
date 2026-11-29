@@ -95,22 +95,6 @@ def list_clones(source: str | None = None) -> dict:
     return {"clones": entries}
 
 
-def status_rows(data: dict) -> list[tuple]:
-    return [
-        (
-            c["source"]["id"],
-            c["clone_id"] if c.get("unreadable") else c["source"]["title"],
-            c["source"]["kind"],
-            c["destination"]["title"] or c["destination"]["id"],
-            c["cursor"],
-            c["copied"],
-            c["last_synced_at"],
-            "unreadable" if c.get("unreadable") else c["comments"],
-        )
-        for c in data["clones"]
-    ]
-
-
 def _slot_identity(clone_id: str) -> dict:
     """Which state the slot holds right now, without fail-closing on an
     unreadable (legacy/corrupt) file the way commit does.
@@ -414,16 +398,3 @@ async def _apply_ergonomics(
     if discussion_unresolved:
         applied["muted"] = False
     return applied
-
-
-def init_rows(data: dict) -> list[tuple]:
-    clone = data["clone"]
-    destination = clone["destination"]
-    return [
-        (
-            clone["status"],
-            clone["id"],
-            clone["source"]["id"],
-            None if destination is None else destination["id"],
-        )
-    ]

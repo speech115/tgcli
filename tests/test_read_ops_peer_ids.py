@@ -17,7 +17,7 @@ from telethon.tl.custom.dialog import Dialog
 from telethon.tl.custom.message import Message
 
 from tests.conftest import FakeClient
-from tgcli import read_ops
+from tgcli.commands import dialogs as dialogs_cmd, search as search_cmd
 
 CHANNEL_ID = 1234567890
 MARKED_ID = -1001234567890
@@ -75,19 +75,19 @@ async def test_dialogs_emits_the_marked_id():
     channel = make_channel()
     client = FakeClient(dialogs=[make_dialog(channel)])
 
-    result = await read_ops.execute(client, read_ops.Dialogs(50, False, None))
+    result = await dialogs_cmd.fetch_dialogs(
+        client, limit=50, unread_only=False, kind=None
+    )
 
-    assert [dialog["id"] for dialog in result.data["dialogs"]] == [MARKED_ID]
+    assert [dialog["id"] for dialog in result["dialogs"]] == [MARKED_ID]
 
 
 async def test_search_all_emits_the_marked_id_and_marked_sender():
     channel = make_channel()
     client = FakeClient(search_messages={"needle": [make_message(channel)]})
 
-    result = await read_ops.execute(
-        client, read_ops.Search(None, "needle", 20, True, None, None)
-    )
+    result = await search_cmd.fetch_search_all(client, "needle", limit=20)
 
-    [message] = result.data["messages"]
+    [message] = result["messages"]
     assert message["dialog"]["id"] == MARKED_ID
     assert message["from"]["id"] == MARKED_ID

@@ -558,15 +558,3 @@ def _announce(url: str, *, open_browser: bool, timeout: float | None) -> None:
         note("could not open a browser; open the link above in one")
     if timeout is not None:
         note(f"waiting up to {timeout / 60:g} min for the page to finish")
-
-
-def rows(data: dict) -> list[tuple]:
-    return [
-        (
-            data["alias"],
-            data["status"],
-            data["method"],
-            (data["user"] or {}).get("username"),
-            data["session"],
-        )
-    ]

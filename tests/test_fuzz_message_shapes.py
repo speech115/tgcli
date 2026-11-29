@@ -20,7 +20,7 @@ from hypothesis import given, settings, strategies as st
 from telethon.helpers import add_surrogate
 from telethon.tl import types
 
-from tgcli.messages import message_rows as to_rows, message_to_dict
+from tgcli.messages import message_to_dict
 
 DETERMINISTIC = settings(max_examples=300, derandomize=True, deadline=None)
 CHAT = types.PeerChannel(channel_id=1234)
@@ -178,15 +178,6 @@ def test_any_message_serializes_to_utf8_json(message, chat):
     assert json.loads(encoded)["id"] == message.id
     assert isinstance(row["text"], str)
     assert all(isinstance(item["emoji"], str) for item in row["custom_emoji"])
-
-
-@DETERMINISTIC
-@given(messages())
-def test_plain_rows_survive_any_message(message):
-    page = {"messages": [message_to_dict(message, None)]}
-    (row,) = to_rows(page)
-    assert all(cell is None or isinstance(cell, int | str) for cell in row)
-    "\t".join("" if cell is None else str(cell) for cell in row).encode("utf-8")
 
 
 def test_a_whole_custom_emoji_keeps_its_glyph():

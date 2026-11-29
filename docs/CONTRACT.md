@@ -27,7 +27,6 @@ Global flags (available on every command):
 | `--account <alias>` | account alias from config; default: config `default_account` |
 | `--session-role <name>` | named session role beside the primary; omit for primary |
 | `--json` | machine output: one JSON document to stdout |
-| `--plain` | stable TSV to stdout (no colors, no alignment) |
 | `--readonly` | hard-block any mutating call in this invocation |
 | `--timeout <sec>` | overall invocation deadline covering preflight and execution, in wall time (default 60; no default deadline for media, exports, `clone init\|sync`, or `archive backfill\|sync\|transcribe`, which own bounded work; `accounts login --continue` takes none; `setup` defaults to 900, the time a person has to finish its page) |
 | `--max-runtime <sec>` | explicit wall-clock cap for long runs: exhausting it is a normal stop (exit 0), with `stop_reason` and a resume pointer where the command keeps a cursor |
@@ -57,7 +56,7 @@ flag.
 ## 2. Streams
 
 - **stdout** — contract data only. With `--json`: exactly one JSON document.
-  With `--plain`: TSV rows. Default (human) mode: readable tables/text.
+  Without it: the same document, indented for reading, not for parsing.
 - **stderr** — everything else: progress, hints, warnings, error messages.
   With `--json`, the final error is also mirrored to stderr as a single-line
   JSON object: `{"error": {"code": "FLOOD_WAIT", "message": "...", "retry_after": 42}}`.
@@ -84,7 +83,6 @@ flag.
 
 - JSON: adding fields is allowed anytime. Renaming, removing, or retyping a
   field is a breaking change: the PR title starts with `Breaking:`.
-- TSV: column order is frozen per command; new columns append at the end.
 - Datetimes: ISO 8601 UTC (`2026-07-06T12:00:00+00:00`). IDs: as integers.
 - Long options must be spelled in full. Option-prefix abbreviations (`--c`
   for `--confirm`, `--w` for `--write`) are not part of the contract and are
