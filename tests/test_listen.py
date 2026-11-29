@@ -1,6 +1,7 @@
 """The listener: a keeper that takes pushes and syncs the archive (ADR-0134)."""
 
 import asyncio
+import datetime as dt
 import json
 import shutil
 import tempfile
@@ -9,10 +10,14 @@ import time
 from pathlib import Path
 
 import pytest
-from telethon.tl import types
+from telethon.tl import functions, types
+from telethon.tl.types.updates import DifferenceEmpty, State
 
+from tests.fakes.archive import archive_dialog, archive_me, archive_msg, archive_user
 from tests.fakes.connecting import ConnectingClient, install
-from tgcli import keep, serve, session
+from tgcli import cli, keep, pace, serve, session
+from tgcli.archive import store as store_mod
+from tgcli.commands import archive as archive_cmd
 from tgcli.config import Account
 
 CONFIG = """
@@ -55,9 +60,9 @@ def syncs(root: Path) -> int:
 
 
 def wait_for(predicate, what: str, seconds: float = 5.0) -> None:
-    deadline = time.monotonic() + seconds
+    deadline = time.perf_counter() + seconds
     while not predicate():
-        assert time.monotonic() < deadline, what
+        assert time.perf_counter() < deadline, what
         time.sleep(0.01)
 
 
@@ -206,3 +211,71 @@ def test_a_readonly_listener_says_its_syncs_are_blocked(env, monkeypatch, capsys
     running.stop(monkeypatch)
 
     assert "use TGCLI_NO_SEND=1" in capsys.readouterr().err
+
+
+class ArchiveClient(ConnectingClient):
+    """A connectable fake that answers the archive's update-state requests.
+
+    Each GetDifference records how much `--max-runtime` the sync had left and
+    then moves the clock on by the next of ``jumps``, as a slow request would.
+    """
+
+    def __init__(self, *args, jumps=(), clock=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.jumps, self.clock, self.left = list(jumps), clock, []
+
+    async def __call__(self, request, *args, **kwargs):
+        when = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
+        if isinstance(request, functions.updates.GetStateRequest):
+            return State(pts=9, qts=1, date=when, seq=1, unread_count=0)
+        if isinstance(request, functions.updates.GetDifferenceRequest):
+            self.left.append(pace.remaining())
+            if self.jumps:
+                self.clock.offset += self.jumps.pop(0)
+            return DifferenceEmpty(date=when, seq=1)
+        return await super().__call__(request, *args, **kwargs)
+
+
+class Clock:
+    def __init__(self, monkeypatch):
+        self.offset = 0.0
+        real = time.monotonic
+        monkeypatch.setattr(time, "monotonic", lambda: real() + self.offset)
+
+
+def test_a_sync_stops_at_its_cap_and_one_that_left_work_runs_again(
+    env, monkeypatch, capsys
+):
+    user = archive_user()
+    clock = Clock(monkeypatch)
+    client = ArchiveClient(
+        me=archive_me(),
+        entities={"@alice": user, 7: user},
+        messages=[archive_msg(mid=mid) for mid in range(3, 0, -1)],
+        dialogs=[archive_dialog(user)],
+        clock=clock,
+    )
+    install(monkeypatch, client)
+    assert cli.main(["--json", "archive", "init"]) == 0
+    conn = store_mod.connect(archive_cmd.db_path("main"))
+    store_mod.write_account_sync(conn, pending_catchups=[7])
+    conn.close()
+    client.left.clear()
+    client.jumps = [float(serve.LISTEN_SYNC_RUNTIME) + 5]
+
+    running = Running().start()
+    wait_for(
+        lambda: len(client.left) == 2,
+        f"the sync that left work never ran again: {client.left}",
+    )
+    time.sleep(0.3)
+    running.stop(monkeypatch)
+
+    assert len(client.left) == 2, "a finished sync waits for a push or the period"
+    assert all(0 < left <= 20 for left in client.left), client.left
+    assert (
+        store_mod.read_account_sync(store_mod.connect(archive_cmd.db_path("main")))[
+            "pending_catchups"
+        ]
+        == []
+    )

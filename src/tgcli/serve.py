@@ -239,7 +239,7 @@ LISTEN_PERIOD_SECONDS = 900.0
 LISTEN_RETRY_SECONDS = 5.0
 LISTEN_LEND_SECONDS = keep_mod.RELEASE_GRACE_SECONDS
 LISTEN_POLL_SECONDS = 0.1
-LISTEN_SYNC_RUNTIME = "120"
+LISTEN_SYNC_RUNTIME = "20"
 
 _PRIVATE_UPDATES = (
     types.UpdateNewMessage,
@@ -285,9 +285,12 @@ class Listener:
 
     A push is only a hint: the sync itself reads the archive's own changes
     cursor, so a push that never came, or a stretch while the session was
-    lent out, is caught up by the next sync. One runs when the listener first
-    takes the session, after pushes go quiet, and every LISTEN_PERIOD_SECONDS;
-    taking the session back from a borrower is not a reason on its own.
+    lent out, is caught up by the next sync. One runs when the listener
+    first takes the session, after pushes go quiet, and every
+    LISTEN_PERIOD_SECONDS; taking the session back from a borrower is not a
+    reason on its own. Each sync stops after LISTEN_SYNC_RUNTIME seconds,
+    well inside a kept read's default timeout, so kept reads are not left
+    waiting; one that stopped with work left runs again after the gap.
     """
 
     def __init__(self, alias: str, prefix: list[str]):
@@ -337,7 +340,18 @@ class Listener:
                 f"listen: archive sync exit {result['exit_code']}: "
                 f"{result['stdout'].strip()[-300:]}"
             )
+        elif _left_work(result["stdout"]):
+            with self.guard:
+                self.first = self.last = time.monotonic()
         self.channels = _archived_channels(self.alias)
+
+
+def _left_work(stdout: str) -> bool:
+    """True when a sync stopped at its runtime cap with work left over."""
+    try:
+        return bool(json.loads(stdout).get("remaining"))
+    except (ValueError, AttributeError):
+        return False
 
 
 def listen(alias: str | None, role: str | None) -> int:
