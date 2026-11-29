@@ -38,6 +38,7 @@ from telethon.tl.types.updates import (
 
 from tgcli.archive.changes_cursor import ChangesCursor
 from tgcli.messages import message_to_dict
+from tgcli.tg_errors import RUN_ABORTING_ERRORS
 
 PTS_TOTAL_LIMIT = 100_000
 
@@ -152,10 +153,17 @@ def _map_difference_events(
 
 async def _poll_common(
     tg, cursor: ChangesCursor, *, skipped: dict, private_deletes: bool = False
-) -> tuple[list[dict], ChangesCursor, bool, list]:
+) -> tuple[list[dict], ChangesCursor, bool, list, BaseException | None]:
+    """Read the difference slice by slice.
+
+    A flood or a lost connection after the first slice ends the pass with the
+    slices read so far and the cursor at the last of them, so the caller can
+    keep them; one on the first request propagates.
+    """
     events: list[dict] = []
     too_long = False
     requests: list = []
+    interrupted: BaseException | None = None
     pts, qts, date, seq = cursor.pts, cursor.qts, cursor.date, cursor.seq
     while True:
         request = GetDifferenceRequest(
@@ -165,7 +173,13 @@ async def _poll_common(
             pts_total_limit=PTS_TOTAL_LIMIT,
         )
         requests.append(request)
-        result = await tg(request)
+        try:
+            result = await tg(request)
+        except RUN_ABORTING_ERRORS as exc:
+            if len(requests) == 1:
+                raise
+            interrupted = exc
+            break
         if isinstance(result, DifferenceEmpty):
             date = _unix(result.date)
             seq = int(result.seq)
@@ -207,6 +221,7 @@ async def _poll_common(
         ChangesCursor(pts=pts, qts=qts, date=date, seq=seq),
         too_long,
         requests,
+        interrupted,
     )
 
 
@@ -224,14 +239,21 @@ async def once(
 
     When ``private_deletes`` is true, ``UpdateDeleteMessages`` becomes
     ``message_delete`` events with ``peer: null`` (archive resolves peers
-    from the local store). Without it they are skipped.
+    from the local store). Without it they are skipped. ``interrupted`` holds
+    the flood or connection error that cut the pass short after its first
+    slice; the events and cursor then cover the slices read before it.
     """
     skipped: dict[str, int] = {}
-    events, cursor, too_long, requests = await _poll_common(
+    events, cursor, too_long, requests, interrupted = await _poll_common(
         tg, cursor, skipped=skipped, private_deletes=private_deletes
     )
     return (
-        {"events": events, "too_long": too_long, "skipped": skipped},
+        {
+            "events": events,
+            "too_long": too_long,
+            "skipped": skipped,
+            "interrupted": interrupted,
+        },
         cursor,
         requests,
     )

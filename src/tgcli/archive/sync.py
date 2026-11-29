@@ -409,6 +409,23 @@ async def _dialogs_behind(
     return moved
 
 
+def _keep_partial_pass(conn: sqlite3.Connection, cursor, behind: list[int]) -> None:
+    """Store the cursor of a pass cut short, with its chats still to catch up.
+
+    Its events are already applied; without the cursor a later
+    ``differenceTooLong`` would drop the edits and deletions they held.
+    """
+    pending: list[int] = []
+    for peer in behind:
+        if peer not in pending and _scoped(conn, peer):
+            pending.append(int(peer))
+    store_mod.write_account_sync(
+        conn,
+        changes_cursor=changes_cursor.encode(cursor),
+        pending_catchups=pending,
+    )
+
+
 async def sync_archive(
     tg,
     conn: sqlite3.Connection,
@@ -441,6 +458,9 @@ async def sync_archive(
         cursor = await changes_engine.init_changes(tg)
         initialized = not new_gaps
     doc, cursor, requests = await changes_engine.once(tg, cursor, private_deletes=True)
+    interrupted = doc.get("interrupted")
+    if interrupted is not None and (new_gaps or initialized):
+        raise interrupted
     if doc["too_long"]:
         new_gaps.append(gaps_mod.gap("common", reason="differenceTooLong"))
     events = list(doc.get("events") or [])
@@ -453,6 +473,9 @@ async def sync_archive(
     ]
     behind = frozenset([*account["pending_catchups"], *activity])
     applied = apply_events(conn, events, behind=behind)
+    if interrupted is not None:
+        _keep_partial_pass(conn, cursor, [*account["pending_catchups"], *activity])
+        raise interrupted
     await _enrich_private_identity(tg, conn, events)
     recovered: list[int] = []
     if new_gaps or initialized:
