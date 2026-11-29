@@ -278,6 +278,34 @@ def test_a_keeper_nobody_can_reach_is_told_to_go_through_a_file(
     assert not keep.release_path("main").exists()
 
 
+def test_a_busy_keeper_is_told_to_go_through_the_file(env, monkeypatch, started):
+    install(monkeypatch, ConnectingClient())
+    monkeypatch.setattr(serve, "RELEASE_POLL_SECONDS", 0.05)
+    keeper = Keeper().start()
+    started.append(keeper)
+
+    def busy(name, payload, wait=0.0):
+        raise keep.ReplyTimeout
+
+    monkeypatch.setattr(keep, "ask", busy)
+
+    with session.session_file_lock(session.session_path(MAIN)):
+        assert keeper.poll() == 0, "the keeper saw the release file and let go"
+
+
+def test_a_read_without_a_deadline_waits_for_its_reply(env, monkeypatch):
+    waits = []
+
+    def answered(name, payload, wait=0.0):
+        waits.append(wait)
+        return {"exit_code": 0, "stdout": "", "stderr": ""}
+
+    monkeypatch.setattr(keep, "ask", answered)
+
+    assert keep.try_kept(["--timeout", "0", "--json", "dialogs"]) == 0
+    assert waits == [None], "no deadline means no wait limit"
+
+
 def test_a_kept_session_is_not_reported_locked(env, monkeypatch, started):
     install(monkeypatch, ConnectingClient())
     path = session.session_path(MAIN)

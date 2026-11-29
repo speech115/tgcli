@@ -124,7 +124,9 @@ class ReplyTimeout(Exception):
     """A keeper took the request and did not answer within the wait."""
 
 
-def ask(name: str, payload: dict, wait: float = REPLY_WAIT_SECONDS) -> dict | None:
+def ask(
+    name: str, payload: dict, wait: float | None = REPLY_WAIT_SECONDS
+) -> dict | None:
     """One request to the keeper; None when none answered.
 
     A refused connect (no permission to reach the socket) raises, so the
@@ -133,7 +135,9 @@ def ask(name: str, payload: dict, wait: float = REPLY_WAIT_SECONDS) -> dict | No
     closing the connection then tells it to stop the request.
     """
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    conn.settimeout(min(wait, REPLY_WAIT_SECONDS))
+    conn.settimeout(
+        REPLY_WAIT_SECONDS if wait is None else min(wait, REPLY_WAIT_SECONDS)
+    )
     try:
         conn.connect(str(socket_path(name)))
         conn.sendall(json.dumps(payload).encode() + b"\n")
@@ -171,7 +175,7 @@ def _dismiss(name: str) -> None:
     try:
         if ask(name, {"release": True}, wait=RELEASE_ASK_SECONDS) is not None:
             return
-    except OSError:
+    except (OSError, ReplyTimeout):
         pass
     with contextlib.suppress(OSError):
         release_path(name).touch()
@@ -281,9 +285,9 @@ def _lock_until(guard, deadline: float | None) -> None:
             time.sleep(0.02)
 
 
-def _left(deadline: float | None) -> float:
+def _left(deadline: float | None) -> float | None:
     if deadline is None:
-        return REPLY_WAIT_SECONDS
+        return None
     return max(deadline - time.monotonic(), 0.01) + TIMEOUT_GRACE_SECONDS
 
 
