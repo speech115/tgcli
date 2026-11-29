@@ -9,17 +9,22 @@ from __future__ import annotations
 
 import os
 
-from tgcli import deadline, loop, output, preview_commit, read_ops, safety
+from tgcli import deadline, loop, output, preview_commit, safety
 from tgcli.clone import sync as sync_clone
 from tgcli.commands import (
     accounts as accounts_cmd,
     clone as clone_cmd,
+    dialogs as dialogs_cmd,
     doctor as doctor_cmd,
     export as export_cmd,
+    identity as identity_cmd,
+    info as info_cmd,
     login as login_cmd,
     media as media_cmd,
     media_bulk,
+    read as read_cmd,
     run as run_cmd,
+    search as search_cmd,
     setup as setup_cmd,
 )
 from tgcli.errors import PolicyError
@@ -98,11 +103,57 @@ def doctor(args, config) -> dict:
     return loop.run(coro)
 
 
+async def dialogs(tg, args, account) -> dict:
+    return await dialogs_cmd.fetch_dialogs(
+        tg, limit=args.limit, unread_only=args.unread_only, kind=args.kind
+    )
+
+
 async def read(tg, args, account) -> dict:
-    operation = read_ops.from_cli(args)
-    if operation is None:
-        raise AssertionError(f"no read operation for {args.command}")
-    return await read_ops.execute(tg, operation)
+    return await read_cmd.fetch_messages(
+        tg,
+        args.chat,
+        limit=args.limit,
+        before_id=args.before_id,
+        after_id=args.after_id,
+        since=args.since,
+        until=args.until,
+        topic=args.topic,
+    )
+
+
+async def search(tg, args, account) -> dict:
+    if args.all:
+        return await search_cmd.fetch_search_all(tg, args.query, limit=args.limit)
+    return await search_cmd.fetch_search(
+        tg,
+        args.chat,
+        args.query,
+        limit=args.limit,
+        from_user=args.from_user,
+        since=args.since,
+    )
+
+
+async def message(tg, args, account) -> dict:
+    return await read_cmd.fetch_message(
+        tg, args.chat, args.message_id, context=args.context
+    )
+
+
+async def info(tg, args, account) -> dict:
+    fetch = info_cmd.fetch_info_full if args.full else info_cmd.fetch_info
+    return await fetch(tg, args.chat)
+
+
+async def resolve(tg, args, account) -> dict:
+    return await identity_cmd.resolve(tg, args.ref)
+
+
+async def media_manifest(tg, args, account) -> dict:
+    return await media_bulk.manifest(
+        tg, args.source, kind=args.media_type, since=args.since, limit=args.limit
+    )
 
 
 async def handshake(tg, args, account) -> dict:
