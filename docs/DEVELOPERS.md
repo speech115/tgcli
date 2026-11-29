@@ -26,8 +26,9 @@ directories, and every write leaves an audit line.
 
 > Third-party tool, not affiliated with Telegram. Every `tg` command is a
 > foreground process that exits; `tg-serve` holds a session only while its
-> caller runs, and the connection short reads share closes itself after five
-> idle minutes.
+> caller runs, the connection short reads share closes itself after five
+> idle minutes, and the one standing process is an optional per-account
+> listener (`tg-serve --listen`).
 
 ## Features
 
@@ -352,6 +353,25 @@ answers on a unix socket in `~/.local/state/tgcli/keep/`
 - To see one: `pgrep -fl "tgcli.serve"`. To stop one: run any command that
   takes the session (`tg --json doctor --connect`), or `pkill -f
   "tgcli.serve.*--keep"`.
+
+### The listener
+
+`tg-serve --account ALIAS --listen` is a keeper that never goes idle and asks
+Telegram to push updates
+([ADR-0134](decisions/ADR-0134-listener-instead-of-polling.md)). It answers
+kept reads like any keeper, and runs `archive sync` for its account when it
+first takes the session, about two seconds after pushed messages go quiet (at most
+once every 30 s), and every 15 minutes. A push is only a hint: the sync reads
+the archive's own changes cursor, so nothing is lost while the listener is
+down or has lent the session out.
+
+- Any other `tg` that needs the session gets it as from a keeper; the
+  listener waits until the session is free again and takes it back.
+- It exits when the installed code changes. Run it under launchd with
+  `KeepAlive`, so the new code starts within seconds.
+- It is the keeper for its session, so no second process holds it.
+- Run it with `TGCLI_NO_SEND=1`, not `TGCLI_READONLY=1`: the archive sync is
+  a local write that `TGCLI_READONLY` blocks.
 
 ## Status and contributing
 

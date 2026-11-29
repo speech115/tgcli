@@ -1,0 +1,208 @@
+"""The listener: a keeper that takes pushes and syncs the archive (ADR-0134)."""
+
+import asyncio
+import json
+import shutil
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from telethon.tl import types
+
+from tests.fakes.connecting import ConnectingClient, install
+from tgcli import keep, serve, session
+from tgcli.config import Account
+
+CONFIG = """
+default_account = "main"
+
+[accounts.main]
+api_id = 12345
+api_hash = "abcdef0123456789"
+"""
+
+MAIN = Account("main", 12345, "abcdef0123456789", "main")
+CHANNEL = -1001234567890
+
+
+@pytest.fixture
+def env(monkeypatch):
+    root = Path(tempfile.mkdtemp(prefix="tgl"))
+    (root / "config.toml").write_text(CONFIG)
+    monkeypatch.setenv("TGCLI_CONFIG", str(root / "config.toml"))
+    monkeypatch.setenv("TGCLI_STATE_DIR", str(root / "state"))
+    monkeypatch.delenv("TGCLI_KEEP", raising=False)
+    monkeypatch.delenv("TGCLI_ACCOUNT", raising=False)
+    monkeypatch.setattr(serve, "RELEASE_POLL_SECONDS", 0.02)
+    monkeypatch.setattr(serve, "LISTEN_QUIET_SECONDS", 0.05)
+    monkeypatch.setattr(serve, "LISTEN_BURST_SECONDS", 1.0)
+    monkeypatch.setattr(serve, "LISTEN_GAP_SECONDS", 0.0)
+    monkeypatch.setattr(serve, "LISTEN_RETRY_SECONDS", 0.02)
+    monkeypatch.setattr(serve, "LISTEN_LEND_SECONDS", 2.0)
+    monkeypatch.setattr(serve, "LISTEN_POLL_SECONDS", 0.01)
+    yield root
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def syncs(root: Path) -> int:
+    journal = root / "state" / "invocations.jsonl"
+    if not journal.exists():
+        return 0
+    rows = [json.loads(line) for line in journal.read_text().splitlines()]
+    return sum(row["command"] == "archive sync" for row in rows)
+
+
+def wait_for(predicate, what: str, seconds: float = 5.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not predicate():
+        assert time.monotonic() < deadline, what
+        time.sleep(0.01)
+
+
+def push(client: ConnectingClient, update) -> None:
+    for callback, _event in client.event_handlers:
+        asyncio.run(callback(update))
+
+
+def new_message(peer) -> types.UpdateNewMessage:
+    message = types.Message(id=5, peer_id=peer, date=None, message="hi")
+    return types.UpdateNewMessage(message=message, pts=2, pts_count=1)
+
+
+def new_channel_message(channel_id: int) -> types.UpdateNewChannelMessage:
+    message = types.Message(
+        id=5, peer_id=types.PeerChannel(channel_id), date=None, message="hi"
+    )
+    return types.UpdateNewChannelMessage(message=message, pts=2, pts_count=1)
+
+
+class Running:
+    """`tg-serve --listen` on a thread, standing in for the launchd job."""
+
+    def __init__(self):
+        self.code = None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self):
+        self.code = serve.listen("main", None)
+
+    def start(self):
+        self.thread.start()
+        wait_for(lambda: keep.socket_path("main").exists(), "listener never listened")
+        return self
+
+    def stop(self, monkeypatch):
+        monkeypatch.setattr(keep, "fingerprint", lambda: "newer code")
+        self.thread.join(timeout=5)
+        assert not self.thread.is_alive()
+
+
+@pytest.mark.parametrize(
+    ("update", "archivable"),
+    [
+        (new_message(types.PeerUser(7)), True),
+        (types.UpdateDeleteMessages(messages=[5], pts=3, pts_count=1), True),
+        (new_channel_message(1234567890), True),
+        (new_channel_message(42), False),
+        (types.UpdateDeleteChannelMessages(1234567890, [5], 3, 1), True),
+        (types.UpdateUserTyping(7, types.SendMessageTypingAction()), False),
+    ],
+)
+def test_only_updates_the_archive_keeps_count(update, archivable):
+    assert serve.archivable(update, frozenset({CHANNEL})) is archivable
+
+
+def test_the_listener_asks_telegram_for_pushes_and_syncs_on_taking_the_session(
+    env, monkeypatch
+):
+    client = ConnectingClient()
+    install(monkeypatch, client)
+    running = Running().start()
+
+    wait_for(lambda: syncs(env) == 1, "no sync on taking the session")
+    assert client.receives_updates is True
+    running.stop(monkeypatch)
+    assert running.code == 0
+
+
+def test_a_pushed_message_brings_one_sync_after_pushes_go_quiet(env, monkeypatch):
+    client = ConnectingClient()
+    install(monkeypatch, client)
+    running = Running().start()
+    wait_for(lambda: syncs(env) == 1, "no first sync")
+
+    push(client, types.UpdateUserTyping(7, types.SendMessageTypingAction()))
+    time.sleep(0.2)
+    assert syncs(env) == 1, "typing is not a message"
+
+    push(client, new_message(types.PeerUser(7)))
+    push(client, new_message(types.PeerUser(7)))
+    wait_for(lambda: syncs(env) == 2, "no sync after the pushes")
+    time.sleep(0.2)
+    assert syncs(env) == 2, "two pushes in a row are one sync"
+    running.stop(monkeypatch)
+
+
+def test_the_listener_lends_the_session_and_takes_it_back(env, monkeypatch):
+    client = ConnectingClient()
+    install(monkeypatch, client)
+    running = Running().start()
+    wait_for(lambda: syncs(env) == 1, "no first sync")
+    path = session.session_path(MAIN)
+
+    with session.session_file_lock(path):
+        assert client.connected is False, "another tg got the session"
+        time.sleep(0.1)
+        assert client.connects == 1, "the listener waits while it is lent"
+
+    wait_for(lambda: client.connects == 2, "the listener never took it back")
+    time.sleep(0.2)
+    assert syncs(env) == 1, "taking the session back is not a sync of its own"
+    push(client, new_message(types.PeerUser(7)))
+    wait_for(lambda: syncs(env) == 2, "pushes after taking it back still sync")
+    running.stop(monkeypatch)
+
+
+def test_the_listener_syncs_on_its_period_without_pushes(env, monkeypatch):
+    monkeypatch.setattr(serve, "LISTEN_PERIOD_SECONDS", 0.3)
+    install(monkeypatch, ConnectingClient())
+    running = Running().start()
+
+    wait_for(lambda: syncs(env) >= 3, "no periodic sync")
+    running.stop(monkeypatch)
+
+
+def test_kept_reads_go_to_the_listener(env, monkeypatch, capsys):
+    install(monkeypatch, ConnectingClient())
+    running = Running().start()
+    wait_for(lambda: syncs(env) == 1, "no first sync")
+    capsys.readouterr()
+
+    assert keep.try_kept(["--json", "dialogs"]) == 0
+
+    assert json.loads(capsys.readouterr().out)["dialogs"] == []
+    running.stop(monkeypatch)
+
+
+def test_the_listener_exits_for_new_code(env, monkeypatch):
+    client = ConnectingClient()
+    install(monkeypatch, client)
+    running = Running().start()
+
+    running.stop(monkeypatch)
+
+    assert running.code == 0
+    assert client.connected is False
+    assert not keep.socket_path("main").exists()
+
+
+def test_a_readonly_listener_says_its_syncs_are_blocked(env, monkeypatch, capsys):
+    install(monkeypatch, ConnectingClient())
+    monkeypatch.setenv("TGCLI_READONLY", "1")
+    running = Running().start()
+    wait_for(lambda: syncs(env) == 1, "no first sync")
+    running.stop(monkeypatch)
+
+    assert "use TGCLI_NO_SEND=1" in capsys.readouterr().err

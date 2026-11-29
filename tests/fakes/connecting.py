@@ -36,8 +36,9 @@ class ConnectingClient(FakeClient):
 def install(monkeypatch, client: ConnectingClient) -> list:
     made = []
 
-    def make(path, account, *, mutation_safe=False):
+    def make(path, account, *, mutation_safe=False, updates=False):
         made.append(path)
+        client.receives_updates = updates
         return client
 
     monkeypatch.setattr(session, "_make_client", make)

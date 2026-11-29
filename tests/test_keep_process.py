@@ -136,3 +136,27 @@ def test_an_interrupted_caller_stops_its_request_in_the_keeper(world):
         assert time.monotonic() < deadline, journal(root)
         time.sleep(0.05)
     assert [row["command"] for row in journal(root)] == ["dialogs", "dialogs"]
+
+
+def test_a_terminated_listener_leaves_no_socket(world):
+    root, env = world
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "tgcli.serve", "--account", "main", "--listen"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + 20
+    while not keep.socket_path("main").exists():
+        assert proc.poll() is None, proc.communicate()
+        assert time.monotonic() < deadline, "the listener never listened"
+        time.sleep(0.05)
+    time.sleep(1.0)
+
+    proc.send_signal(signal.SIGTERM)
+    proc.communicate(timeout=10)
+
+    assert proc.returncode == 0
+    assert not keep.socket_path("main").exists()
+    assert not keep.alive("main")
