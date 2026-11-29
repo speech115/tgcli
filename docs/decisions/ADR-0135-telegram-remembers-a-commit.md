@@ -24,7 +24,7 @@ committed 36 sends and 2 edits, while 39 previews from July–September sat
   changes nothing; `finish_commit` removes it, so a finished preview reads
   "already used". No lock, no rename.
 - Two commits of one preview at once both go to Telegram, which delivers one
-  message; the second reports `already_sent`. A crashed commit is run again
+  message. A crashed commit is run again
   the same way.
 - `forward` keeps its "attempted" flag (#504), now as a field inside the
   preview, so a retry after a lost answer skips the content check and lets
@@ -37,5 +37,10 @@ committed 36 sends and 2 edits, while 39 previews from July–September sat
 The "preview commit already in progress" exit is gone. The exhaustive
 preview/commit model in `tests/models` modelled the lock and is removed; the
 send handshake property test now checks that a spent preview is gone and a
-live one stays 0600. Concurrent same-`random_id` delivery was checked on live
-Telegram before this merged.
+live one stays 0600.
+
+Checked on live Telegram (vermassov, Saved Messages, 29 November 2026): two
+simultaneous SendMessage requests with one `random_id`, then two more from a
+new process, produced one message. All four answers were ordinary `Updates`,
+not RANDOM_ID_DUPLICATE, so a repeat is not always reported as
+`already_sent`; what matters, one delivery, holds.
