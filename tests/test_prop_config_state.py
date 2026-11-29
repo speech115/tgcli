@@ -303,6 +303,7 @@ STAMPS = st.one_of(
 )
 ATTEMPT_FILES = st.one_of(
     st.text(max_size=30).map(str.encode),
+    st.binary(max_size=30),
     st.recursive(
         JSON_SCALARS, lambda inner: st.lists(inner, max_size=3), max_leaves=4
     ).map(lambda value: json.dumps(value).encode()),
