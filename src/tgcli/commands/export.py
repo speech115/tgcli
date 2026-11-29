@@ -152,8 +152,3 @@ async def export_messages(
         after_id=after_id,
         appended=append,
     )
-
-
-def to_rows(data: dict) -> list[tuple]:
-    export = data["export"]
-    return [(export["kind"], export["format"], export["path"], export["count"])]

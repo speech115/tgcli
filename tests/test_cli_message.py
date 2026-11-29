@@ -88,14 +88,3 @@ def test_message_context_returns_neighbors(config_env, monkeypatch, capsys):
     data = json.loads(capsys.readouterr().out)
     assert data["message"]["id"] == 2
     assert [message["id"] for message in data["context"]] == [1, 3]
-
-
-def test_message_plain_sanitizes_message_controls(config_env, monkeypatch, capsys):
-    fake = make_fake()
-    fake._messages[0].text = "a\tb\r\nc"
-    make_session_fake(monkeypatch, fake)
-
-    code = main(["message", "@chan", "42", "--plain"])
-
-    assert code == 0
-    assert capsys.readouterr().out == "42\t2026-07-06T10:00:00+00:00\tAlice\ta b  c\n"

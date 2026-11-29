@@ -14,10 +14,10 @@ from __future__ import annotations
 import argparse
 import math
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from tgcli import preview_commit, read_ops, safety
+from tgcli import preview_commit, safety
 from tgcli.commands import (
     run as run_cmd,
 )
@@ -82,12 +82,18 @@ def _prepare_session_role(args) -> None:
 
 
 def _parse_when(
-    parser: argparse.ArgumentParser, value: str | None, flag: str
+    parser: argparse.ArgumentParser, value: str | datetime | None, flag: str
 ) -> datetime | None:
-    def invalid():
-        parser.error(f"{flag} expects an ISO 8601 date or datetime")
-
-    return read_ops.parse_when(value, invalid=invalid)
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        try:
+            parsed = datetime.fromisoformat(value)
+        except (TypeError, ValueError):
+            parser.error(f"{flag} expects an ISO 8601 date or datetime")
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def prepare_search(parser: argparse.ArgumentParser, args) -> None:

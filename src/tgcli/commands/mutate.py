@@ -4,7 +4,6 @@ from telethon.errors import MessageNotModifiedError
 
 from tgcli import chatref, formatting, safety
 from tgcli.errors import NotFoundError
-from tgcli.messages import sanitize_plain_text
 
 
 async def _entity(tg, chat: str):
@@ -95,25 +94,3 @@ async def commit_delete(tg, preview_id: str, payload: dict) -> dict:
     except ValueError:
         raise NotFoundError(f"dialog not found: {payload['chat']!r}") from None
     return {"preview_id": preview_id, "message_id": payload["message_id"]}
-
-
-def to_rows(data: dict) -> list[tuple]:
-    if "old_text" in data:
-        return [
-            (
-                data["preview_id"],
-                data["message_id"],
-                sanitize_plain_text(data["old_text"]),
-                sanitize_plain_text(data["text"]),
-                data.get("format", "plain"),
-            )
-        ]
-    if "text" in data:
-        return [
-            (
-                data["preview_id"],
-                data["message_id"],
-                sanitize_plain_text(data["text"]),
-            )
-        ]
-    return [(data["preview_id"], data["message_id"])]

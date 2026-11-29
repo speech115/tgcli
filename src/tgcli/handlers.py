@@ -2,30 +2,35 @@
 
 Each function here is the `run` of one entry in `tgcli.registry`. Local
 handlers take `(args)` or `(args, config)`; network handlers are coroutines
-taking `(tg, args, account)`. All of them return `(data, rows)`.
+taking `(tg, args, account)`. All of them return the result document.
 """
 
 from __future__ import annotations
 
 import os
 
-from tgcli import deadline, loop, output, preview_commit, read_ops, safety
+from tgcli import deadline, loop, output, preview_commit, safety
 from tgcli.clone import sync as sync_clone
 from tgcli.commands import (
     accounts as accounts_cmd,
     clone as clone_cmd,
+    dialogs as dialogs_cmd,
     doctor as doctor_cmd,
     export as export_cmd,
+    identity as identity_cmd,
+    info as info_cmd,
     login as login_cmd,
     media as media_cmd,
     media_bulk,
+    read as read_cmd,
     run as run_cmd,
+    search as search_cmd,
     setup as setup_cmd,
 )
 from tgcli.errors import PolicyError
 
 
-def clone_status(args) -> tuple[dict, list[tuple]]:
+def clone_status(args) -> dict:
     data = clone_cmd.list_clones(args.source)
     for entry in data["clones"]:
         if clone_cmd.half_initialized(entry):
@@ -34,106 +39,142 @@ def clone_status(args) -> tuple[dict, list[tuple]]:
                 "linked discussion group; finish it with: tg clone init "
                 f"{entry['source']['id']}"
             )
-    return data, clone_cmd.status_rows(data)
+    return data
 
 
-def accounts_list(args, config) -> tuple[dict, list[tuple]]:
-    data = accounts_cmd.list_accounts(config)
-    return data, accounts_cmd.to_rows(data)
+def accounts_list(args, config) -> dict:
+    return accounts_cmd.list_accounts(config)
 
 
-def accounts_show(args, config) -> tuple[dict, list[tuple]]:
-    data = accounts_cmd.show_account(config, args.alias)
-    return data, accounts_cmd.show_rows(data)
+def accounts_show(args, config) -> dict:
+    return accounts_cmd.show_account(config, args.alias)
 
 
-def accounts_remove(args, config) -> tuple[dict, list[tuple]]:
+def accounts_remove(args, config) -> dict:
     if args.confirm:
         safety.enforce_local_mutation_allowed(args.readonly)
-    data = accounts_cmd.remove_account(
+    return accounts_cmd.remove_account(
         config,
         args.alias,
         confirm=bool(args.confirm),
         keep_session=bool(getattr(args, "keep_session", False)),
         role=getattr(args, "remove_role", None),
     )
-    return data, accounts_cmd.remove_rows(data)
 
 
-def accounts_login(args, config) -> tuple[dict, list[tuple]]:
+def accounts_login(args, config) -> dict:
     if getattr(args, "continue_id", None):
-        data = loop.run(
+        return loop.run(
             login_cmd.continue_login(
                 login_id=args.continue_id,
                 code=getattr(args, "code", None),
                 password_stdin=bool(getattr(args, "password_stdin", False)),
             )
         )
-    else:
-        data = loop.run(
-            login_cmd.start_login(
-                config,
-                args.alias,
-                phone=args.phone,
-                api_id=getattr(args, "api_id", None),
-                api_hash=getattr(args, "api_hash", None),
-                force=bool(getattr(args, "force", False)),
-                role=getattr(args, "login_role", None),
-            )
+    return loop.run(
+        login_cmd.start_login(
+            config,
+            args.alias,
+            phone=args.phone,
+            api_id=getattr(args, "api_id", None),
+            api_hash=getattr(args, "api_hash", None),
+            force=bool(getattr(args, "force", False)),
+            role=getattr(args, "login_role", None),
         )
-    return data, login_cmd.login_rows(data)
+    )
 
 
-def setup(args) -> tuple[dict, list[tuple]]:
+def setup(args) -> dict:
     requested = args.alias or args.account or os.environ.get("TGCLI_ACCOUNT")
     args.account = setup_cmd.resolve_alias(requested)
-    data = deadline.run(
+    return deadline.run(
         setup_cmd.run(
             args.account, open_browser=not args.no_browser, timeout=args.timeout
         ),
         args.timeout,
     )
-    return data, setup_cmd.rows(data)
 
 
-def doctor(args, config) -> tuple[dict, list[tuple]]:
+def doctor(args, config) -> dict:
     connect = bool(getattr(args, "connect", False))
     coro = doctor_cmd.run(config, args.account, connect=connect, readonly=args.readonly)
     if connect:
-        data = deadline.run(coro, args.timeout)
-    else:
-        data = loop.run(coro)
-    return data, doctor_cmd.to_rows(data)
+        return deadline.run(coro, args.timeout)
+    return loop.run(coro)
 
 
-async def read(tg, args, account) -> tuple[dict, list[tuple]]:
-    operation = read_ops.from_cli(args)
-    if operation is None:
-        raise AssertionError(f"no read operation for {args.command}")
-    result = await read_ops.execute(tg, operation)
-    return result.data, result.rows
+async def dialogs(tg, args, account) -> dict:
+    return await dialogs_cmd.fetch_dialogs(
+        tg, limit=args.limit, unread_only=args.unread_only, kind=args.kind
+    )
 
 
-async def handshake(tg, args, account) -> tuple[dict, list[tuple]]:
+async def read(tg, args, account) -> dict:
+    return await read_cmd.fetch_messages(
+        tg,
+        args.chat,
+        limit=args.limit,
+        before_id=args.before_id,
+        after_id=args.after_id,
+        since=args.since,
+        until=args.until,
+        topic=args.topic,
+    )
+
+
+async def search(tg, args, account) -> dict:
+    if args.all:
+        return await search_cmd.fetch_search_all(tg, args.query, limit=args.limit)
+    return await search_cmd.fetch_search(
+        tg,
+        args.chat,
+        args.query,
+        limit=args.limit,
+        from_user=args.from_user,
+        since=args.since,
+    )
+
+
+async def message(tg, args, account) -> dict:
+    return await read_cmd.fetch_message(
+        tg, args.chat, args.message_id, context=args.context
+    )
+
+
+async def info(tg, args, account) -> dict:
+    fetch = info_cmd.fetch_info_full if args.full else info_cmd.fetch_info
+    return await fetch(tg, args.chat)
+
+
+async def resolve(tg, args, account) -> dict:
+    return await identity_cmd.resolve(tg, args.ref)
+
+
+async def media_manifest(tg, args, account) -> dict:
+    return await media_bulk.manifest(
+        tg, args.source, kind=args.media_type, since=args.since, limit=args.limit
+    )
+
+
+async def handshake(tg, args, account) -> dict:
     result = await preview_commit.dispatch(tg, args, account)
     if result is None:
         raise AssertionError(f"no handshake registered for {args.command}")
     return result
 
 
-async def run(tg, args, account) -> tuple[dict, list[tuple]]:
-    data = await run_cmd.run(
+async def run(tg, args, account) -> dict:
+    return await run_cmd.run(
         tg,
         args.run_code,
         account.alias,
         argv=args.script_args,
         write=args.write,
     )
-    return data, []
 
 
-async def export_messages(tg, args, account) -> tuple[dict, list[tuple]]:
-    data = await export_cmd.export_messages(
+async def export_messages(tg, args, account) -> dict:
+    return await export_cmd.export_messages(
         tg,
         args.chat,
         args.output,
@@ -142,18 +183,15 @@ async def export_messages(tg, args, account) -> tuple[dict, list[tuple]]:
         append=bool(getattr(args, "append", False)),
         resume=bool(getattr(args, "resume", False)),
     )
-    return data, export_cmd.to_rows(data)
 
 
-async def clone_sync(tg, args, account) -> tuple[dict, list[tuple]]:
+async def clone_sync(tg, args, account) -> dict:
     if args.all:
-        data = await sync_clone.sync_all(tg, account.alias, limit=args.limit)
-        return data, sync_clone.sync_all_rows(data)
-    data = await sync_clone.sync_text(tg, args.source, account.alias, limit=args.limit)
-    return data, sync_clone.sync_rows(data)
+        return await sync_clone.sync_all(tg, account.alias, limit=args.limit)
+    return await sync_clone.sync_text(tg, args.source, account.alias, limit=args.limit)
 
 
-async def media_download(tg, args, account) -> tuple[dict, list[tuple]]:
+async def media_download(tg, args, account) -> dict:
     message_ids_raw = getattr(args, "message_ids", None)
     bulk = bool(
         message_ids_raw
@@ -171,24 +209,12 @@ async def media_download(tg, args, account) -> tuple[dict, list[tuple]]:
     def progress(current: int, total: int | None) -> None:
         output.note(f"downloaded {current}/{total if total is not None else '?'} bytes")
 
-    if media_cmd.is_story_link(args.source):
-        if bulk:
-            raise PolicyError("story links support single download only")
-        source = media_cmd.parse_source(args.source, args.message_id)
-        data = await media_cmd.download_media(
-            tg,
-            source,
-            account.alias,
-            output=args.output,
-            parallel=args.parallel,
-            codec=args.codec,
-            progress=progress,
-        )
-        return data, media_cmd.to_rows(data)
-
+    story = media_cmd.is_story_link(args.source)
+    if story and bulk:
+        raise PolicyError("story links support single download only")
     if bulk:
         ids = media_bulk.parse_message_ids(message_ids_raw) if message_ids_raw else None
-        data = await media_bulk.download_media_bulk(
+        return await media_bulk.download_media_bulk(
             tg,
             args.source,
             account.alias,
@@ -199,10 +225,8 @@ async def media_download(tg, args, account) -> tuple[dict, list[tuple]]:
             output=args.output,
             progress=progress,
         )
-        return data, media_bulk.bulk_to_rows(data)
-
     source = media_cmd.parse_source(args.source, args.message_id)
-    data = await media_cmd.download_media(
+    return await media_cmd.download_media(
         tg,
         source,
         account.alias,
@@ -211,4 +235,3 @@ async def media_download(tg, args, account) -> tuple[dict, list[tuple]]:
         codec=args.codec,
         progress=progress,
     )
-    return data, media_cmd.to_rows(data)

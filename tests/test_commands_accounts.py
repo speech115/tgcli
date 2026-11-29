@@ -77,17 +77,12 @@ def test_show_unknown_alias_even_with_orphan_session(env):
         accounts_cmd.show_account(load_config(), "ghost")
 
 
-def test_show_cli_json_and_plain(env, capsys):
+def test_show_cli_json(env, capsys):
     _session(env, "main")
     assert main(["accounts", "show", "main", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["alias"] == "main"
     assert data["authorized"] is None
-
-    assert main(["accounts", "show", "main", "--plain"]) == 0
-    out = capsys.readouterr().out
-    assert "main\t" in out
-    assert "True" in out or "true" in out.lower() or "1" in out
 
 
 def test_show_imports_no_telethon(env):

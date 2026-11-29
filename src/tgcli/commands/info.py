@@ -2,7 +2,6 @@ from telethon.tl import functions
 
 from tgcli import chatref
 from tgcli.errors import NotFoundError
-from tgcli.messages import sanitize_plain_text
 
 
 async def _entity(tg, chat: str):
@@ -115,14 +114,3 @@ async def fetch_info_full(tg, chat: str) -> dict:
         "participants_count": getattr(full, "participants_count", None),
         "about": getattr(full, "about", None),
     }
-
-
-def to_rows(data: dict) -> list[tuple]:
-    return [
-        (
-            data["id"],
-            data["kind"],
-            sanitize_plain_text(data["username"] or ""),
-            sanitize_plain_text(data["name"]),
-        )
-    ]

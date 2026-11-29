@@ -238,23 +238,3 @@ def message_to_dict(message, entity=None) -> dict:
         "grouped_id": getattr(message, "grouped_id", None),
         "is_service": getattr(message, "action", None) is not None,
     }
-
-
-def sanitize_plain_text(value: str | None) -> str | None:
-    if value is None:
-        return None
-    return "".join(char if char.isprintable() else " " for char in value)
-
-
-def message_rows(data: dict) -> list[tuple]:
-    """Plain rows for a `{messages: [...]}` page or a single `{message: ...}`."""
-    messages = data["messages"] if "messages" in data else [data["message"]]
-    return [
-        (
-            message["id"],
-            message["date"],
-            sanitize_plain_text(message["from"]["name"]),
-            sanitize_plain_text(message["text"]),
-        )
-        for message in messages
-    ]
