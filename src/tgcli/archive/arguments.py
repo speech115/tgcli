@@ -1,6 +1,6 @@
 """Argument grammar owned by the `tg archive` subsystem."""
 
-from tgcli.messages import MEDIA_KINDS
+from tgcli.media_kinds import MEDIA_KINDS
 
 
 def add_to(sub, global_flags) -> None:

@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from tgcli.archive import limits, peers as peers_mod, search as search_mod
 from tgcli.errors import PolicyError
-from tgcli.messages import MEDIA_KINDS
+from tgcli.media_kinds import MEDIA_KINDS
 
 SORTS = ("relevance", "date")
 KINDS = ("text", *MEDIA_KINDS)
