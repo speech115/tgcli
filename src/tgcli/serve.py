@@ -285,8 +285,9 @@ class Listener:
 
     A push is only a hint: the sync itself reads the archive's own changes
     cursor, so a push that never came, or a stretch while the session was
-    lent out, is caught up by the next sync. One runs when the keeper takes
-    the session, after pushes go quiet, and every LISTEN_PERIOD_SECONDS.
+    lent out, is caught up by the next sync. One runs when the listener first
+    takes the session, after pushes go quiet, and every LISTEN_PERIOD_SECONDS;
+    taking the session back from a borrower is not a reason on its own.
     """
 
     def __init__(self, alias: str, prefix: list[str]):
@@ -301,7 +302,6 @@ class Listener:
     def attach(self, tg: Any, parser: argparse.ArgumentParser) -> None:
         self.parser = parser
         self.channels = _archived_channels(self.alias)
-        self.synced = None
         tg.add_event_handler(self.on_update, events.Raw)
 
     async def on_update(self, update: object) -> None:
@@ -344,7 +344,7 @@ def listen(alias: str | None, role: str | None) -> int:
     """Hold the session for good and keep its archive current (ADR-0134).
 
     The session is lent to any other `tg` that asks, as a keeper's is; the
-    listener takes it back once it is free and syncs what it missed. It exits
+    listener takes it back once it is free. It exits
     when the installed code changes, for its supervisor to start the new one.
     """
     account = resolve_account(load_config(), alias)

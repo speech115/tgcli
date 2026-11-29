@@ -26,15 +26,17 @@ keeper (ADR-0133) whose client takes pushed updates.
   from a push. It runs the ordinary `archive sync`, which reads the archive's
   changes cursor, so a push that never came, a disconnect, or a stretch while
   the session was lent out is caught up by the next sync.
-- **When it syncs.** On taking the session; when pushed message updates go
+- **When it syncs.** When it first takes the session; when pushed message updates go
   quiet for 2 s (or 10 s into a burst), at most once every 30 s; and every
-  15 minutes regardless. Only message updates count: new, edited and deleted
+  15 minutes regardless. Taking the session back from a borrower is no
+  reason of its own: a session lent every minute would otherwise poll again,
+  and a stretch it missed is caught up within 15 minutes. Only message updates count: new, edited and deleted
   messages in private chats and basic groups, and in channels and groups the
   archive has opted in. Typing, status and read receipts do not.
 - **One holder per session.** The listener is the keeper, so kept reads go to
   it and nothing else holds the session alongside it. Any other `tg` asks it
   to let go exactly as it asks a keeper; the listener waits until the
-  borrower has taken and released the session, takes it back and syncs. A
+  borrower has taken and released the session and takes it back. A
   short-lived keeper found holding the session is told to go.
 - **It retires for new code.** The listener exits when the installed package
   changes or after the machine slept (it then reconnects); a supervisor such
@@ -48,4 +50,11 @@ keeper (ADR-0133) whose client takes pushed updates.
   the update state, and it fetches differences for gaps on its own. These
   requests are Telethon's, not paced by tgcli; deploy per account and watch
   the journal and flood cooldowns before adding the next one.
+- A `tg` older than ADR-0133 does not ask a keeper to let go; it waits for
+  the lock and times out. Run the listener only from an install whose other
+  callers are as new as it is (the listener runs the installed code, so this
+  holds once the install updates).
+- An account whose session another job takes every minute (a recurring
+  `run`) lends it more than it holds it; the listener helps most on an
+  account that kept reads and hourly jobs use, such as `vermassov`.
 - "No daemons" becomes "one optional listener per account".

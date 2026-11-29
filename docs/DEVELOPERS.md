@@ -360,13 +360,13 @@ answers on a unix socket in `~/.local/state/tgcli/keep/`
 Telegram to push updates
 ([ADR-0134](decisions/ADR-0134-listener-instead-of-polling.md)). It answers
 kept reads like any keeper, and runs `archive sync` for its account when it
-takes the session, about two seconds after pushed messages go quiet (at most
+first takes the session, about two seconds after pushed messages go quiet (at most
 once every 30 s), and every 15 minutes. A push is only a hint: the sync reads
 the archive's own changes cursor, so nothing is lost while the listener is
 down or has lent the session out.
 
 - Any other `tg` that needs the session gets it as from a keeper; the
-  listener waits until the session is free again, takes it back and syncs.
+  listener waits until the session is free again and takes it back.
 - It exits when the installed code changes. Run it under launchd with
   `KeepAlive`, so the new code starts within seconds.
 - It is the keeper for its session, so no second process holds it.

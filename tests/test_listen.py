@@ -158,7 +158,19 @@ def test_the_listener_lends_the_session_and_takes_it_back(env, monkeypatch):
         assert client.connects == 1, "the listener waits while it is lent"
 
     wait_for(lambda: client.connects == 2, "the listener never took it back")
-    wait_for(lambda: syncs(env) == 2, "no sync for what it missed")
+    time.sleep(0.2)
+    assert syncs(env) == 1, "taking the session back is not a sync of its own"
+    push(client, new_message(types.PeerUser(7)))
+    wait_for(lambda: syncs(env) == 2, "pushes after taking it back still sync")
+    running.stop(monkeypatch)
+
+
+def test_the_listener_syncs_on_its_period_without_pushes(env, monkeypatch):
+    monkeypatch.setattr(serve, "LISTEN_PERIOD_SECONDS", 0.3)
+    install(monkeypatch, ConnectingClient())
+    running = Running().start()
+
+    wait_for(lambda: syncs(env) >= 3, "no periodic sync")
     running.stop(monkeypatch)
 
 
