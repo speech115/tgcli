@@ -28,7 +28,8 @@ keeper (ADR-0133) whose client takes pushed updates.
   the session was lent out is caught up by the next sync.
 - **When it syncs.** When it first takes the session; when pushed message updates go
   quiet for 2 s (or 10 s into a burst), at most once every 30 s; and every
-  15 minutes regardless. Each sync stops after 20 s (`--max-runtime`), inside
+  15 minutes regardless, counted on the wall clock too, since the monotonic
+  clock stops while the Mac sleeps: waking from a long sleep syncs at once. Each sync stops after 20 s (`--max-runtime`), inside
   a kept read's 60 s default timeout, and one that left work runs again
   after the gap. Taking the session back from a borrower is no
   reason of its own: a session lent every minute would otherwise poll again,

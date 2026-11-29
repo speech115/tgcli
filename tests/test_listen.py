@@ -179,6 +179,20 @@ def test_the_listener_syncs_on_its_period_without_pushes(env, monkeypatch):
     running.stop(monkeypatch)
 
 
+def test_a_listener_that_wakes_from_a_long_sleep_syncs_at_once(env, monkeypatch):
+    install(monkeypatch, ConnectingClient())
+    running = Running().start()
+    wait_for(lambda: syncs(env) == 1, "no first sync")
+    time.sleep(0.2)
+    assert syncs(env) == 1
+
+    real = time.time
+    slept = serve.LISTEN_PERIOD_SECONDS + 60
+    monkeypatch.setattr(time, "time", lambda: real() + slept)
+    wait_for(lambda: syncs(env) == 2, "no sync after waking from a long sleep")
+    running.stop(monkeypatch)
+
+
 def test_kept_reads_go_to_the_listener(env, monkeypatch, capsys):
     install(monkeypatch, ConnectingClient())
     running = Running().start()

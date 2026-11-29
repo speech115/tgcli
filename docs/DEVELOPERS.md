@@ -361,7 +361,8 @@ Telegram to push updates
 ([ADR-0134](decisions/ADR-0134-listener-instead-of-polling.md)). It answers
 kept reads like any keeper, and runs `archive sync` for its account when it
 first takes the session, about two seconds after pushed messages go quiet (at most
-once every 30 s), and every 15 minutes. A push is only a hint: the sync reads
+once every 30 s), and every 15 minutes of wall-clock time, so at once after
+the Mac wakes from a long sleep. A push is only a hint: the sync reads
 the archive's own changes cursor, so nothing is lost while the listener is
 down or has lent the session out.
 
