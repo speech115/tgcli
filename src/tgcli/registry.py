@@ -89,7 +89,10 @@ def _login_deadline(args: argparse.Namespace) -> float | None:
     return None if getattr(args, "continue_id", None) else 60.0
 
 
-_READ = Command(kind="read", needs="network", run=handlers.read)
+def _read(run: Callable, **kwargs) -> Command:
+    return Command(kind="read", needs="network", run=run, **kwargs)
+
+
 _HANDSHAKE = Command(
     kind="handshake",
     needs="network",
@@ -185,40 +188,27 @@ COMMANDS: dict[str, Command] = {
         gate="local",
         deadline=900.0,
     ),
-    "dialogs": replace(_READ, prepare=preflight.limit("dialogs", allow_zero=True)),
-    "info": _READ,
-    "message": _READ,
-    "read": Command(
-        kind="read",
-        needs="network",
-        run=handlers.read,
+    "dialogs": _read(
+        handlers.dialogs, prepare=preflight.limit("dialogs", allow_zero=True)
+    ),
+    "info": _read(handlers.info),
+    "message": _read(handlers.message),
+    "read": _read(
+        handlers.read,
         prepare=_then(preflight.bounds("since", "until"), preflight.limit("read")),
     ),
-    "resolve": _READ,
-    "search": Command(
-        kind="read",
-        needs="network",
-        run=handlers.read,
-        prepare=preflight.prepare_search,
-    ),
-    "media manifest": Command(
-        kind="read",
-        needs="network",
-        run=handlers.read,
+    "resolve": _read(handlers.resolve),
+    "search": _read(handlers.search, prepare=preflight.prepare_search),
+    "media manifest": _read(
+        handlers.media_manifest,
         deadline=None,
         prepare=_then(preflight.bounds("since"), preflight.limit("media manifest")),
     ),
-    "media download": Command(
-        kind="read",
-        needs="network",
-        run=handlers.media_download,
-        deadline=None,
-        prepare=preflight.bounds("since"),
+    "media download": _read(
+        handlers.media_download, deadline=None, prepare=preflight.bounds("since")
     ),
-    "export messages": Command(
-        kind="read",
-        needs="network",
-        run=handlers.export_messages,
+    "export messages": _read(
+        handlers.export_messages,
         deadline=None,
         prepare=preflight.limit("export messages"),
     ),

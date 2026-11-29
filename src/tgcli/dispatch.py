@@ -1,8 +1,7 @@
 """Network dispatch: one open session, one command, one result document.
 
-The command's handler comes from `tgcli.registry`; read commands go through
-the `read_ops` seam. Telethon rate-limit errors are translated
-into the CLI's own error contract at this boundary.
+The command's handler comes from `tgcli.registry`. Telethon rate-limit
+errors are translated into the CLI's own error contract at this boundary.
 """
 
 from __future__ import annotations
