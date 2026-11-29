@@ -56,16 +56,35 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
       - name: Run tests
-        run: env TGCLI_READONLY=1 TGCLI_ACCOUNT=gate-isolation TGCLI_TEST_SHARD=${{ matrix.shard }}/3 uv run pytest -q -n auto --dist worksteal --durations=5 --ignore=tests/live
+        run: env TGCLI_READONLY=1 TGCLI_ACCOUNT=gate-isolation TGCLI_TEST_SHARD=${{ matrix.shard }}/3 uv run pytest -q -n auto --dist worksteal --ignore=tests/live
+
+  test-macos:
+    name: test on macOS
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          enable-cache: false
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Run tests
+        run: env TGCLI_READONLY=1 TGCLI_ACCOUNT=gate-isolation uv run pytest -q -n auto --dist worksteal --ignore=tests/live
 
   test:
     name: test
-    needs: test-shard
+    needs: [test-shard, test-macos]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Every shard passed
+      - name: Every shard passed, and on main the macOS run too
         env:
           SHARDS: ${{ needs.test-shard.result }}
-        run: test "$SHARDS" = success
+          MACOS: ${{ needs.test-macos.result }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          test "$SHARDS" = success
+          test "$MACOS" = success || { test "$EVENT" = pull_request && test "$MACOS" = skipped; }
