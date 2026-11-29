@@ -33,7 +33,6 @@ from tgcli.errors import PolicyError
 from tgcli.parser import GLOBAL_DESTS, command_key
 
 Run = Callable[[object, argparse.Namespace, Account], Awaitable[dict]]
-Rows = Callable[[dict], list[tuple]]
 BeforeAudit = Callable[[argparse.Namespace], dict]
 AfterAudit = Callable[[argparse.Namespace, dict], dict]
 
@@ -49,7 +48,6 @@ class Handshake:
     kind: str
     preview_call: Run
     commit_call: Run
-    rows: Rows
     required: tuple[str, ...] = ()
     required_any: tuple[str, ...] = ()
     preview_error: str = ""
@@ -94,7 +92,6 @@ HANDSHAKES = {
             args.commit,
             args.preview_payload,
         ),
-        rows=send_cmd.to_rows,
         required=("chat",),
         required_any=("text", "file"),
         preview_error=(
@@ -116,7 +113,6 @@ HANDSHAKES = {
             args.commit,
             args.preview_payload,
         ),
-        rows=mutate_cmd.to_rows,
         required=("chat", "message_id", "text"),
         preview_error=(
             "edit requires CHAT MESSAGE_ID TEXT --preview or --commit PREVIEW_ID"
@@ -135,7 +131,6 @@ HANDSHAKES = {
             args.commit,
             args.preview_payload,
         ),
-        rows=mutate_cmd.to_rows,
         required=("chat", "message_id"),
         preview_error=(
             "delete requires CHAT MESSAGE_ID --preview or --commit PREVIEW_ID"
@@ -157,7 +152,6 @@ HANDSHAKES = {
             args.commit,
             args.preview_payload,
         ),
-        rows=send_cmd.forward_rows,
         required=("from_chat", "message_id", "chat"),
         preview_error=(
             "forward requires FROM_CHAT MESSAGE_ID TO_CHAT --preview"
@@ -179,7 +173,6 @@ HANDSHAKES = {
             account.alias,
             args.preview_payload,
         ),
-        rows=clone_cmd.init_rows,
         requires_preview_flag=False,
         source_binding="source",
         mutation_safe=True,
@@ -256,16 +249,13 @@ def mutation_safe(args: argparse.Namespace) -> bool:
     )
 
 
-async def dispatch(
-    tg, args: argparse.Namespace, account: Account
-) -> tuple[dict, list[tuple]] | None:
-    """Invoke the registered preview or commit call and project its rows."""
+async def dispatch(tg, args: argparse.Namespace, account: Account) -> dict | None:
+    """Invoke the registered preview or commit call."""
     spec = spec_for(args)
     if spec is None:
         return None
     call = spec.commit_call if is_commit(args) else spec.preview_call
-    data = await call(tg, args, account)
-    return data, spec.rows(data)
+    return await call(tg, args, account)
 
 
 def audit_before(args: argparse.Namespace, account: Account) -> None:

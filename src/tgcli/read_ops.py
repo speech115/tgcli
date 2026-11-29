@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, ClassVar, Literal, NoReturn
 
-from tgcli import messages
 from tgcli.commands import (
     dialogs as dialogs_cmd,
     identity as identity_cmd,
@@ -83,12 +82,6 @@ class MediaManifest:
 type ReadOperation = Dialogs | Read | Search | Message | Info | Resolve | MediaManifest
 
 
-@dataclass(frozen=True)
-class Result:
-    data: dict[str, Any]
-    rows: list[tuple]
-
-
 def parse_when(
     value: Any,
     *,
@@ -133,17 +126,15 @@ async def _fetch_info(tg, op: Info) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class _Spec:
-    """One operation's three adapters, kept adjacent so they cannot drift apart.
+    """One operation's two adapters, kept adjacent so they cannot drift apart.
 
-    `cli` builds the operation from an argparse namespace, `fetch` runs it,
-    `rows` renders the `--plain` projection of what it returned. Adding a read
-    operation means adding one row here; the CLI allowlist and dispatch both
-    derive from this table.
+    `cli` builds the operation from an argparse namespace and `fetch` runs it.
+    Adding a read operation means adding one row here; the CLI allowlist and
+    dispatch both derive from this table.
     """
 
     cli: Callable[[Any], ReadOperation]
     fetch: Callable[[Any, Any], Awaitable[dict[str, Any]]]
-    rows: Callable[[dict[str, Any]], list[tuple]]
 
 
 _SPECS: dict[str, _Spec] = {
@@ -152,7 +143,6 @@ _SPECS: dict[str, _Spec] = {
         fetch=lambda tg, op: dialogs_cmd.fetch_dialogs(
             tg, limit=op.limit, unread_only=op.unread_only, kind=op.kind
         ),
-        rows=dialogs_cmd.to_rows,
     ),
     "read": _Spec(
         cli=lambda a: Read(
@@ -168,36 +158,30 @@ _SPECS: dict[str, _Spec] = {
             until=op.until,
             topic=op.topic,
         ),
-        rows=messages.message_rows,
     ),
     "search": _Spec(
         cli=lambda a: Search(a.chat, a.query, a.limit, a.all, a.from_user, a.since),
         fetch=_fetch_search,
-        rows=messages.message_rows,
     ),
     "message": _Spec(
         cli=lambda a: Message(a.chat, a.message_id, a.context),
         fetch=lambda tg, op: read_cmd.fetch_message(
             tg, op.chat, op.message_id, context=op.context
         ),
-        rows=messages.message_rows,
     ),
     "info": _Spec(
         cli=lambda a: Info(a.chat, a.full),
         fetch=_fetch_info,
-        rows=info_cmd.to_rows,
     ),
     "resolve": _Spec(
         cli=lambda a: Resolve(a.ref),
         fetch=lambda tg, op: identity_cmd.resolve(tg, op.ref),
-        rows=identity_cmd.to_rows,
     ),
     "media.manifest": _Spec(
         cli=lambda a: MediaManifest(a.source, a.media_type, a.since, a.limit),
         fetch=lambda tg, op: media_bulk.manifest(
             tg, op.source, kind=op.kind, since=op.since, limit=op.limit
         ),
-        rows=media_bulk.manifest_to_rows,
     ),
 }
 
@@ -219,9 +203,8 @@ def from_cli(args) -> ReadOperation | None:
     return None if name is None else _SPECS[name].cli(args)
 
 
-async def execute(tg, operation: ReadOperation) -> Result:
+async def execute(tg, operation: ReadOperation) -> dict[str, Any]:
     spec = _SPECS.get(operation.name)
     if spec is None:
         raise AssertionError(f"unhandled read operation: {operation!r}")
-    data = await spec.fetch(tg, operation)
-    return Result(data, spec.rows(data))
+    return await spec.fetch(tg, operation)

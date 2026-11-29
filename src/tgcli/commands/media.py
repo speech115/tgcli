@@ -520,7 +520,3 @@ async def _download_target(
     if target.codec is not None:
         data["codec"] = target.codec
     return data
-
-
-def to_rows(data: dict) -> list[tuple]:
-    return [(data["path"], data["bytes"], data["resumed"], data["parallel"])]

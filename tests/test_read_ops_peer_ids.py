@@ -77,7 +77,7 @@ async def test_dialogs_emits_the_marked_id():
 
     result = await read_ops.execute(client, read_ops.Dialogs(50, False, None))
 
-    assert [dialog["id"] for dialog in result.data["dialogs"]] == [MARKED_ID]
+    assert [dialog["id"] for dialog in result["dialogs"]] == [MARKED_ID]
 
 
 async def test_search_all_emits_the_marked_id_and_marked_sender():
@@ -88,6 +88,6 @@ async def test_search_all_emits_the_marked_id_and_marked_sender():
         client, read_ops.Search(None, "needle", 20, True, None, None)
     )
 
-    [message] = result.data["messages"]
+    [message] = result["messages"]
     assert message["dialog"]["id"] == MARKED_ID
     assert message["from"]["id"] == MARKED_ID

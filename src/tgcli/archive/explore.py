@@ -415,33 +415,3 @@ def read(
         "messages": messages,
         "scope": _scope(conn),
     }
-
-
-def search_rows(data: dict) -> list[tuple]:
-    return [
-        (
-            hit["peer_id"],
-            hit["message_id"],
-            hit.get("date"),
-            hit.get("chat_ref") or hit.get("title"),
-            hit.get("text"),
-            hit.get("transcript"),
-            hit.get("transcript_status"),
-            hit.get("tg_link"),
-            hit.get("snippet"),
-        )
-        for hit in data["hits"]
-    ]
-
-
-def read_rows(data: dict) -> list[tuple]:
-    return [
-        (
-            message["id"],
-            message.get("date"),
-            (message.get("from") or {}).get("name"),
-            message.get("text"),
-            message.get("tg_link"),
-        )
-        for message in data["messages"]
-    ]

@@ -11,7 +11,7 @@ from telethon.tl import functions, types
 
 from tgcli import chatref, confirm, formatting, safety
 from tgcli.errors import NotFoundError, PolicyError
-from tgcli.messages import body_text, message_to_dict, sanitize_plain_text
+from tgcli.messages import body_text, message_to_dict
 
 
 def _target_to_dict(entity) -> dict:
@@ -251,23 +251,6 @@ async def commit(tg, preview_id: str, payload: dict) -> dict:
     return {"preview_id": preview_id, **sent}
 
 
-def to_rows(data: dict) -> list[tuple]:
-    if "to" in data:
-        return [
-            (
-                data["preview_id"],
-                data["to"]["id"],
-                data["to"]["name"],
-                data["text"],
-                data["expires_at"],
-                data["file"],
-                data["reply_to"],
-                data.get("format", "md"),
-            )
-        ]
-    return [(data["preview_id"], data["message_id"])]
-
-
 def content_fingerprint(message) -> str:
     """What a forward would carry: its text, edit stamp and media identity."""
     media = getattr(message, "media", None)
@@ -357,22 +340,3 @@ async def commit_forward(tg, preview_id: str, payload: dict) -> dict:
     )
     sent = await confirm.send_confirmed(tg, request, random_id)
     return {"preview_id": preview_id, **sent}
-
-
-def forward_rows(data: dict) -> list[tuple]:
-    if "to" in data:
-        return [
-            (
-                data["preview_id"],
-                data["from"]["id"],
-                sanitize_plain_text(data["from"]["name"]),
-                data["message_id"],
-                data["to"]["id"],
-                sanitize_plain_text(data["to"]["name"]),
-                sanitize_plain_text(data["text"]),
-                data["media_kind"],
-                data["copy"],
-                data["expires_at"],
-            )
-        ]
-    return [(data["preview_id"], data["message_id"])]

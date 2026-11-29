@@ -61,32 +61,6 @@ def test_doctor_offline_does_not_open_client(config_env, monkeypatch, capsys):
     assert data["ok"] is True
 
 
-def test_doctor_to_rows_marks_authorized_unknown():
-    rows = doctor_cmd.to_rows(
-        {
-            "accounts": [
-                {
-                    "alias": "main",
-                    "ok": True,
-                    "user": None,
-                    "checks": {
-                        "session_file": True,
-                        "lock_free": True,
-                        "state_writable": True,
-                        "preview_perms_ok": True,
-                        "audit_perms_ok": True,
-                        "session_perms_ok": True,
-                        "state_size": 12,
-                        "authorized": None,
-                    },
-                }
-            ],
-            "ok": True,
-        }
-    )
-    assert rows[0][1] == "unknown"
-
-
 def test_doctor_run_connect_false_skips_client(config_env, monkeypatch):
     from tgcli import session
 

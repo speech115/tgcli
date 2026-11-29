@@ -61,14 +61,6 @@ def test_info_accepts_numeric_dialog_id(config_env, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["id"] == 1234
 
 
-def test_info_plain_row_carries_the_username(config_env, monkeypatch, capsys):
-    entity = ns(id=-1001234, title="Channel", username="chan", broadcast=True)
-    make_session_fake(monkeypatch, FakeClient(entities={"@chan": entity}))
-
-    assert main(["info", "@chan", "--plain"]) == 0
-    assert capsys.readouterr().out == "-1001234\tchannel\tchan\tChannel\n"
-
-
 def test_info_json_projects_user_without_access_hash(config_env, monkeypatch, capsys):
     entity = ns(
         id=1234,

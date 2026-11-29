@@ -142,7 +142,7 @@ tg --json export messages @channel --output messages.jsonl --resume
 tg --json doctor
 ```
 
-Chat references accept `@username`, a `t.me/` link, or a numeric dialog id. `--json` is contract data, `--plain` is TSV; anything else is for humans and may change.
+Chat references accept `@username`, a `t.me/` link, or a numeric dialog id. `--json` is contract data; without it the same document is printed indented, for people.
 
 ## Documentation
 

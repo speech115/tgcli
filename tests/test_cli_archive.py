@@ -339,13 +339,10 @@ def test_archive_search_chat_filter_and_unknown_chat(config_env, monkeypatch, ca
     assert err["error"]["code"] == "NOT_FOUND"
 
 
-def test_archive_search_plain_tsv_and_readonly(config_env, monkeypatch, capsys):
+def test_archive_search_runs_readonly(config_env, monkeypatch, capsys):
     seed_search_corpus(monkeypatch)
     capsys.readouterr()
     block_telegram_session(monkeypatch)
-    assert main(["--readonly", "--plain", "archive", "search", "елка"]) == 0
-    out = capsys.readouterr().out.strip().splitlines()
-    assert len(out) == 1
-    cols = out[0].split("\t")
-    assert cols[0] == "7"
-    assert cols[1] == "1"
+    assert main(["--readonly", "--json", "archive", "search", "елка"]) == 0
+    [hit] = json.loads(capsys.readouterr().out)["hits"]
+    assert (hit["peer_id"], hit["message_id"]) == (7, 1)

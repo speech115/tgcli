@@ -5,7 +5,6 @@ from telethon.tl import functions, types
 
 from tgcli import chatref
 from tgcli.errors import NotFoundError
-from tgcli.messages import sanitize_plain_text
 
 
 def _is_phone(stripped_ref: str) -> bool:
@@ -79,15 +78,3 @@ async def resolve(tg, ref: str) -> dict:
     except ValueError:
         raise NotFoundError(f"dialog not found: {ref!r}") from None
     return {"peer": peer_to_dict(entity)}
-
-
-def to_rows(data: dict) -> list[tuple]:
-    peer = data["peer"]
-    return [
-        (
-            peer["id"],
-            peer["type"],
-            sanitize_plain_text(peer["username"]),
-            sanitize_plain_text(peer["display_name"]),
-        )
-    ]

@@ -139,7 +139,7 @@ show; the code is the authority for what it does.
 
 ### `src/tgcli/output.py`
 
-- `_CONTROLS`: the CLI contract: human/plain output strips control characters from untrusted content. C0 (including tab and newline), DEL, and C1 all go — a name that smuggles its own tab or newline would also forge a TSV column or row, and the separators are the writer's to produce. --json keeps the data verbatim.
+- `_CONTROLS`: stderr lines (errors, progress) strip control characters from untrusted content: C0 (including tab and newline), DEL, and C1 all go, so a name cannot forge a line or drive the terminal. stdout keeps the data verbatim, as JSON.
 - `_JSON_CONTROL_ESCAPES`: --json keeps the data verbatim but escapes DEL and C1: json escapes only C0, and with ensure_ascii=False a raw CSI/OSC from a message would reach the terminal. Escaped, the parsed value is unchanged.
 - `emit_json`: Encoded whole before the first write, so a late encoding error leaves stdout empty for the error envelope; escaped per chunk, so a large document is held once, not twice.
 - `emit_json`: Flush here so a reader that hung up raises BrokenPipeError while cli.py can still handle it, not during interpreter shutdown.

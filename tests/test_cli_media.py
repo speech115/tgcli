@@ -194,16 +194,16 @@ def _hostile_manifest_client():
     )
 
 
-def test_media_manifest_plain_strips_control_characters_from_the_filename(
+def test_media_manifest_readable_output_carries_no_raw_control_characters(
     config_env, monkeypatch, capsys
 ):
     make_session_fake(monkeypatch, _hostile_manifest_client())
 
-    assert main(["--plain", "media", "manifest", "@channel"]) == 0
+    assert main(["media", "manifest", "@channel"]) == 0
 
     out = capsys.readouterr().out
-    assert out.endswith("\tclipXYZW.mp4\n")
-    assert not any(ch in out[:-1] for ch in "\x1b\r\x08\n")
+    assert json.loads(out)["items"][0]["filename"] == HOSTILE_FILENAME
+    assert not any(ch in out for ch in "\x1b\r\x08")
 
 
 def test_media_manifest_json_passes_control_characters_through(
