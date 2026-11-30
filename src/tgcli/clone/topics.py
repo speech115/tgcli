@@ -34,7 +34,7 @@ async def ensure_forum(mutate, destination) -> None:
     if not getattr(destination, "forum", False):
         await mutate(
             functions.channels.ToggleForumRequest(
-                channel=destination, enabled=True, tabs=False
+                channel=destination, enabled=True, tabs=False, sidebar=False
             )
         )
         destination.forum = True

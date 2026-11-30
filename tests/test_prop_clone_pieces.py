@@ -37,8 +37,12 @@ ENTITIES = st.lists(
 MARKUPS = st.none() | st.builds(
     lambda text, url: types.ReplyInlineMarkup(
         rows=[
-            types.KeyboardButtonRow(
-                buttons=[types.KeyboardButtonUrl(text=text, url=url)]
+            types.KeyboardInlineButtonRow(
+                buttons=[
+                    types.KeyboardInlineButton(
+                        text=text, type=types.InlineButtonTypeUrl(url=url)
+                    )
+                ]
             )
         ]
     ),
@@ -85,8 +89,10 @@ def _changed(post, change, other):
         fields["entities"] = [moved, *rest] if post["entities"] else [first]
     elif change == "keyboard":
         url = "https://c.example"
-        button = types.KeyboardButtonUrl(text="Open", url=url)
-        row = types.KeyboardButtonRow(buttons=[button])
+        button = types.KeyboardInlineButton(
+            text="Open", type=types.InlineButtonTypeUrl(url=url)
+        )
+        row = types.KeyboardInlineButtonRow(buttons=[button])
         fields["reply_markup"] = types.ReplyInlineMarkup(rows=[row])
     elif change == "photo":
         photo_id = 9 if post["media"] is None else 15 - post["media"].photo.id

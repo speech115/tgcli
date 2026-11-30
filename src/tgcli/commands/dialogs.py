@@ -1,7 +1,7 @@
 def _kind(dialog) -> str:
     if dialog.is_group:
         return "group"
-    if dialog.is_channel:
+    if dialog.is_channel or getattr(dialog, "is_community", False):
         return "channel"
     return "user"
 
