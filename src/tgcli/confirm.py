@@ -23,9 +23,7 @@ def reply_header(reply_to: int | None, topic: int | None):
         return None
     return types.InputReplyToMessage(
         reply_to_msg_id=cast(int, reply_to if reply_to is not None else topic),
-        top_msg_id=cast(int, topic)
-        if reply_to is not None and topic is not None
-        else None,
+        top_msg_id=topic if reply_to is not None and topic is not None else None,
     )
 
 

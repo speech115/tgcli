@@ -7,7 +7,7 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -257,7 +257,7 @@ def _state_paths(source: MediaSource) -> tuple[Path, Path]:
 
 
 @contextmanager
-def download_lock(source: MediaSource) -> Iterator[None]:
+def download_lock(source: MediaSource) -> Generator[None]:
     """One writer per source checkpoint."""
     state_path, _ = _state_paths(source)
     with checkpoint_lock(state_path, _source_label(source)):

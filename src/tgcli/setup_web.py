@@ -15,7 +15,7 @@ import functools
 import json
 import re
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from importlib import resources
 from typing import TYPE_CHECKING
@@ -244,7 +244,7 @@ async def _exchange(
 
 
 @contextlib.asynccontextmanager
-async def serve(flow: SetupFlow) -> AsyncIterator[Site]:
+async def serve(flow: SetupFlow) -> AsyncGenerator[Site]:
     """Serve `flow` on a free loopback port until the block exits.
 
     Idle keep-alive sockets a browser opens ahead of time are closed here:

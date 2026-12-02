@@ -66,7 +66,7 @@ async def _mute_peer(tg, entity) -> bool:
         await tg(
             functions.account.UpdateNotifySettingsRequest(
                 peer=notify_peer,
-                settings=types.InputPeerNotifySettings(mute_until=MUTE_FOREVER_UNTIL),  # type: ignore[arg-type]
+                settings=types.InputPeerNotifySettings(mute_until=MUTE_FOREVER_UNTIL),  # ty: ignore[invalid-argument-type]
             )
         )
         return True

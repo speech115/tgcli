@@ -1,4 +1,4 @@
-"""The four message id spaces a clone moves between, branded for pyright.
+"""The four message id spaces a clone moves between, branded for ty.
 
 At runtime every one is a plain Telegram message id (and persisted JSON keeps
 them as plain ints); the brands only keep a channel id from being passed where a

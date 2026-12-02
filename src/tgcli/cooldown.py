@@ -71,7 +71,7 @@ def request_constructor_id(request: object) -> int | None:
     while type(current).__module__.startswith("telethon.tl.functions") and hasattr(
         current, "query"
     ):
-        current = current.query  # type: ignore[attr-defined]
+        current = current.query
     cid = getattr(current, "CONSTRUCTOR_ID", None)
     return cid if isinstance(cid, int) else None
 

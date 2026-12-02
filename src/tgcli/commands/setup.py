@@ -12,7 +12,7 @@ import contextlib
 import json
 import re
 import tomllib
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from pathlib import Path
@@ -72,7 +72,7 @@ class _SetupBusy(Exception):
 
 
 @contextlib.contextmanager
-def _telegram_errors() -> Iterator[None]:
+def _telegram_errors() -> Generator[None]:
     try:
         yield
     except FLOOD_ERRORS as exc:

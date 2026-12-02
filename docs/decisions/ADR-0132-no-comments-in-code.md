@@ -29,7 +29,7 @@ Code carries no comments.
   (ADR-0127 to ADR-0131) under the module and symbol they explained.
 - Docstrings stay: they are the API description, not commentary.
 - Tool directives stay because tools read them: `type: ignore[...]`,
-  `noqa: CODE`, `pragma: no cover`, `pyright: ignore[...]`, and a first-line
+  `noqa: CODE`, `pragma: no cover`, `ty: ignore[...]`, and a first-line
   shebang. A directive carries no explanation after it.
 
 `scripts/check-comments.py` (in the gate and CI) enforces this as a ratchet

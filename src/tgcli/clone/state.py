@@ -23,7 +23,7 @@ import hashlib
 import json
 import math
 import os
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -88,7 +88,7 @@ def path_for(clone_id: str) -> Path:
 
 
 @contextmanager
-def slot_lock(clone_id: str) -> Iterator[None]:
+def slot_lock(clone_id: str) -> Generator[None]:
     """One writer per clone slot at a time.
 
     The session lock is per session file, but a slot is keyed by the account
@@ -383,14 +383,15 @@ def _check(state: CloneState) -> None:
 def _from_rows(
     meta: dict[str, Any], maps: dict[MapTable, dict[int, int]]
 ) -> CloneState:
+    fields: dict[str, Any] = {
+        **meta,
+        "comments": Comments(meta["comments"]),
+        "discussion_linked": bool(meta["discussion_linked"]),
+        "pin_occupied": bool(meta["pin_occupied"]),
+        "send_intents": json.loads(meta["send_intents"] or "{}"),
+    }
     loaded = CloneState(
-        **{
-            **meta,
-            "comments": Comments(meta["comments"]),
-            "discussion_linked": bool(meta["discussion_linked"]),
-            "pin_occupied": bool(meta["pin_occupied"]),
-            "send_intents": json.loads(meta["send_intents"] or "{}"),
-        },
+        **fields,
         topic_map=maps[MapTable.TOPIC_MAP],
         id_map=cast("dict[SourcePostId, DestPostId]", maps[MapTable.ID_MAP]),
         discussion_id_map=cast(

@@ -67,7 +67,10 @@ class Command:
     emit: Literal["data", "none"] = "data"
 
     def default_timeout(self, args: argparse.Namespace) -> float | None:
-        return self.deadline(args) if callable(self.deadline) else self.deadline
+        deadline = self.deadline
+        if deadline is None or isinstance(deadline, (int, float)):
+            return deadline
+        return deadline(args)
 
 
 def _then(*hooks: Hook) -> Hook:

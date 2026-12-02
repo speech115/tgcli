@@ -29,7 +29,7 @@ ratchet; `scripts/comment-baseline.json` lists what is still allowed.
      subsystem, listed in `docs/decisions/README.md`.
 
 3. Keep tool directives without the explanation after them: `# type:
-   ignore[code]`, `# noqa: CODE`, `# pragma: no cover`, `# pyright:
+   ignore[code]`, `# noqa: CODE`, `# pragma: no cover`, `# ty:
    ignore[rule]`. Drop a `noqa` for a rule family `pyproject.toml` does not
    select.
 

@@ -178,20 +178,23 @@ async def _send(
         message = messages[0]
         media = getattr(message, "media", None)
         text, entities = _body_text(message, author, plan)
-        common = {
-            "peer": destination,
-            "message": text,
-            "random_id": random_ids[0],
-            "reply_to": reply_to,
-            "entities": entities,
-        }
         if not _has_media(message):
             request = functions.messages.SendMessageRequest(
-                **common, no_webpage=media is None
+                peer=destination,
+                message=text,
+                random_id=random_ids[0],
+                reply_to=reply_to,
+                entities=entities,
+                no_webpage=media is None,
             )
         else:
             request = functions.messages.SendMediaRequest(
-                **common, media=await media_for(message, False)
+                peer=destination,
+                message=text,
+                random_id=random_ids[0],
+                reply_to=reply_to,
+                entities=entities,
+                media=await media_for(message, False),
             )
         return await _send_fitting_captions(run, request, messages, overflow)
     multi_media = []
