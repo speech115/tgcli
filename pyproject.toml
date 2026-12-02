@@ -54,6 +54,7 @@ combine-as-imports = true
 
 [tool.ty.src]
 include = ["src"]
+respect-ignore-files = false
 
 [tool.ty.environment]
 # CI type-checks on Linux; check the macOS branches the tool runs on.
