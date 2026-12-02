@@ -44,19 +44,20 @@ def _flood_class_errors(path: Path, relative: str) -> list[str]:
     """Floods are caught through ``tg_errors.FLOOD_ERRORS``: one class alone
     lets the other 420 pass as a refusal."""
     tree = ast.parse(path.read_text(), filename=str(path))
-    return [
-        f"{relative}:{node.lineno} names {name}; catch floods through "
-        "tgcli.tg_errors.FLOOD_ERRORS"
-        for node in ast.walk(tree)
-        if (
-            name := node.attr
-            if isinstance(node, ast.Attribute)
-            else node.id
-            if isinstance(node, ast.Name)
-            else None
-        )
-        in FLOOD_CLASSES
-    ]
+    errors: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            name = node.attr
+        elif isinstance(node, ast.Name):
+            name = node.id
+        else:
+            continue
+        if name in FLOOD_CLASSES:
+            errors.append(
+                f"{relative}:{node.lineno} names {name}; catch floods through "
+                "tgcli.tg_errors.FLOOD_ERRORS"
+            )
+    return errors
 
 
 def _unpaced_history_errors(path: Path, relative: str) -> list[str]:
