@@ -216,8 +216,12 @@ def test_source_group_resolved_once_per_run_across_locate_calls():
 def _keyboard(*, url="https://example.com", text="Open"):
     return types.ReplyInlineMarkup(
         rows=[
-            types.KeyboardButtonRow(
-                buttons=[types.KeyboardButtonUrl(text=text, url=url)]
+            types.KeyboardInlineButtonRow(
+                buttons=[
+                    types.KeyboardInlineButton(
+                        text=text, type=types.InlineButtonTypeUrl(url=url)
+                    )
+                ]
             )
         ]
     )

@@ -229,10 +229,12 @@ def test_clone_init_commit_creates_forum_destination(config_env, monkeypatch, ca
         if isinstance(item, functions.channels.CreateChannelRequest)
     ]
     assert created.megagroup is True and created.broadcast is False
-    assert any(
-        isinstance(item, functions.channels.ToggleForumRequest)
+    [toggled] = [
+        item
         for item in client.requests
-    )
+        if isinstance(item, functions.channels.ToggleForumRequest)
+    ]
+    assert (toggled.enabled, toggled.tabs, toggled.sidebar) == (True, False, False)
     assert client.destination.forum is True
     saved = state.load(result["clone"]["id"])
     assert saved.source_kind == "forum"

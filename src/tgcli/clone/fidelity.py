@@ -29,11 +29,18 @@ def dropped_buttons(message) -> list[dict] | None:
     """
     rows = getattr(getattr(message, "reply_markup", None), "rows", None) or ()
     buttons = [
-        {"type": type(button).__name__, "text": getattr(button, "text", None)}
+        {"type": _button_type(button), "text": getattr(button, "text", None)}
         for row in rows
         for button in getattr(row, "buttons", None) or ()
     ]
     return buttons or None
+
+
+def _button_type(button) -> str:
+    if isinstance(button, types.KeyboardInlineButton):
+        kind = type(button.type).__name__.removeprefix("InlineButtonType")
+        return f"KeyboardButton{kind}"
+    return type(button).__name__
 
 
 def unsupported_kind(message) -> str | None:

@@ -28,10 +28,14 @@ READ_VERBS = ("get", "search", "check", "resolve")
 SIDE_EFFECT_GETTERS = frozenset(
     {
         "contacts.getLocated",
+        "ephemeral.getCallbackAnswer",
         "messages.getBotCallbackAnswer",
+        "messages.getBotWidgetQueryAnswer",
         "messages.getInlineBotResults",
         "messages.getMessagesViews",
         "messages.getSponsoredMessages",
+        "wallet.getProofChallenge",
+        "wallet.getUserAddresses",
     }
 )
 PLUMBING = frozenset({"auth.exportAuthorization"})
@@ -39,7 +43,7 @@ DENIED_NAMESPACES = frozenset({"account", "auth"})
 ROOT_ALLOWED = frozenset({"functions.ping", "functions.pingDelayDisconnect"})
 
 
-WRITE_ARGUMENTS = frozenset({"decline", "password", "revoke"})
+WRITE_ARGUMENTS = frozenset({"decline", "password", "revoke", "tmp_password"})
 
 
 def _unwrapped(request):

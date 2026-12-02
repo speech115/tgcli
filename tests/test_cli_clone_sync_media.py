@@ -562,5 +562,13 @@ def test_clone_sync_declines_a_proven_original_whose_keyboard_differs(
     ] == []
     assert sync["forwarded"] == 0
     assert sync["reuploaded"] == 1
-    assert [row["id"] for row in sync["markup_dropped"]] == [2]
+    assert sync["markup_dropped"] == [
+        {
+            "id": 2,
+            "buttons": [
+                {"type": "KeyboardButtonUrl", "text": "Open"},
+                {"type": "KeyboardButtonCallback", "text": "Vote"},
+            ],
+        }
+    ]
     assert "source message 2" in captured.err

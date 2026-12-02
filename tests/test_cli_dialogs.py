@@ -133,3 +133,32 @@ def test_dialogs_limit_zero_returns_no_dialogs(config_env, monkeypatch, capsys):
     assert main(["dialogs", "--limit", "0", "--json"]) == 0
 
     assert json.loads(capsys.readouterr().out) == {"dialogs": [], "more": True}
+
+
+def test_dialogs_lists_community_as_channel(config_env, monkeypatch, capsys):
+    community = ns(
+        id=-1009012,
+        name="Community",
+        is_channel=False,
+        is_group=False,
+        is_community=True,
+        entity=ns(username=None),
+        unread_count=1,
+        date=dt.datetime(2026, 7, 6, 12, 2, tzinfo=dt.UTC),
+    )
+    client = FakeClient(dialogs=[community, make_user_dialog(unread_count=0)])
+    make_session_fake(monkeypatch, client)
+
+    assert main(["dialogs", "--kind", "channel", "--json"]) == 0
+
+    assert json.loads(capsys.readouterr().out)["dialogs"] == [
+        {
+            "id": -1009012,
+            "name": "Community",
+            "kind": "channel",
+            "username": None,
+            "unread": 1,
+            "mentions": 0,
+            "last_message_at": "2026-07-06T12:02:00+00:00",
+        }
+    ]

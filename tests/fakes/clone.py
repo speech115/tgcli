@@ -632,13 +632,20 @@ def _inline_keyboard():
     forward, and neither class survives a reupload."""
     return types.ReplyInlineMarkup(
         rows=[
-            types.KeyboardButtonRow(
+            types.KeyboardInlineButtonRow(
                 buttons=[
-                    types.KeyboardButtonUrl(text="Open", url="https://example.com")
+                    types.KeyboardInlineButton(
+                        text="Open",
+                        type=types.InlineButtonTypeUrl(url="https://example.com"),
+                    )
                 ]
             ),
-            types.KeyboardButtonRow(
-                buttons=[types.KeyboardButtonCallback(text="Vote", data=b"v")]
+            types.KeyboardInlineButtonRow(
+                buttons=[
+                    types.KeyboardInlineButton(
+                        text="Vote", type=types.InlineButtonTypeCallback(data=b"v")
+                    )
+                ]
             ),
         ]
     )
