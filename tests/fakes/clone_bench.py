@@ -443,7 +443,7 @@ def deterministic(report: dict) -> dict:
     }
 
 
-def load_baseline() -> dict:
+def load_baseline() -> list[dict]:
     return json.loads(BASELINE.read_text())
 
 

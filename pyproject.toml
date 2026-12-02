@@ -53,7 +53,7 @@ select = ["E", "W", "F", "I", "UP", "C4", "B", "T20"]
 combine-as-imports = true
 
 [tool.ty.src]
-include = ["src"]
+include = ["src", "scripts"]
 respect-ignore-files = false
 
 [tool.ty.environment]
