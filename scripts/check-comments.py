@@ -1,7 +1,7 @@
 """Ratchet code comments down to zero.
 
 Decisions live in docs/decisions (ADR-0132), not in comments. Tool directives
-(``type: ignore``, ``noqa``, ``pragma: no cover``, ``pyright: ignore``) and a
+(``type: ignore``, ``noqa``, ``pragma: no cover``, ``ty: ignore``) and a
 first-line shebang are not comments. Every other comment counts against
 ``scripts/comment-baseline.json``: a file may not gain one, and a file that
 lost some must lower its entry (``--update``) so the fence only tightens.
@@ -24,7 +24,7 @@ DIRECTIVE = re.compile(
     r"#\s*(type:\s*ignore(\[[\w\-, ]+\])?"
     r"|noqa(:\s*[A-Z]+\d+(\s*,\s*[A-Z]+\d+)*)?"
     r"|pragma:\s*no cover"
-    r"|pyright:\s*ignore(\[[\w\-, ]+\])?)"
+    r"|ty:\s*ignore(\[[\w\-, ]+\])?)"
 )
 LANGUAGES = {".sh": "shell", ".toml": "toml", ".yml": "yaml", ".yaml": "yaml"}
 SHELL_WORD_BREAK = set(" \t;&|()")

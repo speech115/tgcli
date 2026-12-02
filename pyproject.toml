@@ -18,7 +18,7 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
     "ruff>=0.16",
-    "pyright>=1.1.390",
+    "ty>=1.0",
     "hypothesis>=6.100",
     "pytest-xdist>=3.6",
 ]
@@ -52,13 +52,13 @@ select = ["E", "W", "F", "I", "UP", "C4", "B", "T20"]
 [tool.ruff.lint.isort]
 combine-as-imports = true
 
-[tool.pyright]
+[tool.ty.src]
 include = ["src"]
-typeCheckingMode = "standard"
+
+[tool.ty.environment]
 # CI type-checks on Linux; check the macOS branches the tool runs on.
-pythonPlatform = "Darwin"
-# Editor language servers run outside `uv run`; point them at the project venv
-# and Python instead of whatever python3 is on PATH.
-pythonVersion = "3.12"
-venvPath = "."
-venv = ".venv"
+python-platform = "darwin"
+python-version = "3.12"
+
+[tool.ty.terminal]
+error-on-warning = true

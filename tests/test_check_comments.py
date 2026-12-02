@@ -56,6 +56,7 @@ def test_directives_and_shebang_are_not_comments(repo):
             "a.py": "#!/usr/bin/env python3\n"
             "import os  # noqa: F401\n"
             "x: int = None  # type: ignore[assignment]\n"
+            "y: int = None  # ty: ignore[invalid-assignment]\n"
             "if False:  # pragma: no cover\n"
             "    pass\n"
         },

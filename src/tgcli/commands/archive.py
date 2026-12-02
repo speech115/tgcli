@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import fcntl
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from tgcli.archive import limits, store as store_mod
 from tgcli.config import Config, load_config, resolve_account
@@ -29,7 +30,7 @@ def db_path(alias: str, config: Config | None = None) -> Path:
 
 
 @contextmanager
-def _one_run_per_account(directory: Path, name: str, command: str) -> Iterator[None]:
+def _one_run_per_account(directory: Path, name: str, command: str) -> Generator[None]:
     """Refuse a second run: two transcribes would repeat the same rows, and
     two syncs would each write back the update cursor they read at start."""
     with (directory / f"{name}.lock").open("w") as handle:
@@ -197,6 +198,7 @@ async def backfill(
     conn = _open_existing(alias, config)
     try:
         store_mod.require_bound_user(conn, int(me.id), alias)
+        data: dict[str, Any]
         if private:
             assert max_dialogs is not None
             data = await backfill_mod.backfill_private(

@@ -43,7 +43,7 @@ reviews:
         skips preview/commit or the readonly gate, audit written after the
         mutation, state written without tgcli.atomic.replace_text, contract
         data or diagnostics on the wrong stream, exit codes outside errors.py,
-        and leaked secrets or phone numbers. Do not repeat ruff or pyright.
+        and leaked secrets or phone numbers. Do not repeat ruff or ty.
   tools:
     ruff:
       enabled: false

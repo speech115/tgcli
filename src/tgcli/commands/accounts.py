@@ -1,6 +1,6 @@
 import json
 import tomllib
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from itertools import chain
@@ -266,7 +266,7 @@ def _remove_role(
 
 
 @contextmanager
-def _lock_sessions(paths: Iterable[Path]) -> Iterator[None]:
+def _lock_sessions(paths: Iterable[Path]) -> Generator[None]:
     """Hold every session's lock. On a case-insensitive filesystem two role
     spellings share one lock file, and a second flock on it from this
     process would report it busy, so a lock already held is not taken twice."""

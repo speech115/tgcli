@@ -7,7 +7,7 @@ import contextlib
 import fcntl
 import hashlib
 import os
-from collections.abc import Callable, Coroutine, Iterable, Iterator
+from collections.abc import Callable, Coroutine, Generator, Iterable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -100,7 +100,7 @@ class DownloadBusyError(ConfigError):
 
 
 @contextmanager
-def checkpoint_lock(state_path: Path, label: str) -> Iterator[None]:
+def checkpoint_lock(state_path: Path, label: str) -> Generator[None]:
     """Hold the `.lock` beside a download checkpoint for the whole transfer.
 
     `download_resumable` appends to the shared `.part` file, so two runs

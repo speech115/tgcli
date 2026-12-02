@@ -3,10 +3,10 @@
 import fcntl
 import platform
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 from telethon import TelegramClient, errors as telethon_errors
 
@@ -142,7 +142,7 @@ def session_file_lock(
     label: str | None = None,
     busy_error: type[BaseException] = ConfigError,
     wait: float = 0.0,
-) -> Iterator[IO[str]]:
+) -> Generator[IO[str]]:
     """Acquire the ``.lock`` beside ``session_file``.
 
     ``LOCK_EX``, polling up to ``wait`` seconds while another process holds
@@ -204,13 +204,13 @@ def client_identity() -> tuple[str, str, str]:
     return "tgcli", platform.system(), __version__
 
 
-def build_client(path: Path, api_id: int, api_hash: str, **extra) -> Client:
+def build_client(path: Path, api_id: int, api_hash: str, **extra: Any) -> Client:
     """The one TelegramClient constructor: every client, login included.
 
     `raise_last_call_error=True`: see TRANSIENT_ERRORS.
     """
     device_model, system_version, app_version = client_identity()
-    options = {
+    options: dict[str, Any] = {
         "flood_sleep_threshold": pace.FLOOD_SLEEP_THRESHOLD,
         "raise_last_call_error": True,
         "device_model": device_model,

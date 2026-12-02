@@ -31,7 +31,7 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from pathlib import Path
 from typing import IO, Any
 
@@ -104,7 +104,7 @@ def _stdin(stream: IO[str]):
 @contextlib.contextmanager
 def _holding(
     account: Account, role: str | None, *, updates: bool = False
-) -> Iterator[Any]:
+) -> Generator[Any]:
     """Keep the session connected on a loop of its own for the block."""
     event_loop = asyncio.new_event_loop()
     thread = threading.Thread(
@@ -410,7 +410,7 @@ def _hung_up(conn: socket.socket) -> bool:
 
 
 @contextlib.contextmanager
-def _cancel_on_hangup(conn: socket.socket) -> Iterator[None]:
+def _cancel_on_hangup(conn: socket.socket) -> Generator[None]:
     """Interrupt the running request when its caller goes away.
 
     The caller sends nothing after its request, so a read that returns is
@@ -503,7 +503,7 @@ def _is_kept(parser: argparse.ArgumentParser, argv: list[str], name: str) -> boo
 
 
 @contextlib.contextmanager
-def _environment(env: dict[str, str]) -> Iterator[None]:
+def _environment(env: dict[str, str]) -> Generator[None]:
     """Run the block under the caller's `TGCLI_*` variables, not the keeper's."""
     saved = keep_mod.tgcli_env()
     _set_tgcli_env(env)

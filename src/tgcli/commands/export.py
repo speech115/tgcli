@@ -4,6 +4,7 @@ import shutil
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from tgcli import atomic, chatref
 from tgcli.errors import ExportError, NotFoundError
@@ -59,19 +60,17 @@ def _summary(
     after_id: int | None = None,
     appended: bool = False,
 ) -> dict:
-    payload = {
-        "export": {
-            "kind": kind,
-            "format": export_format,
-            "path": str(destination),
-            "count": count,
-            "dialog": {"id": entity.id, "name": dialog_name(entity, chat)},
-        }
+    export: dict[str, Any] = {
+        "kind": kind,
+        "format": export_format,
+        "path": str(destination),
+        "count": count,
+        "dialog": {"id": entity.id, "name": dialog_name(entity, chat)},
     }
     if after_id is not None or appended:
-        payload["export"]["after_id"] = after_id
-        payload["export"]["appended"] = appended
-    return payload
+        export["after_id"] = after_id
+        export["appended"] = appended
+    return {"export": export}
 
 
 def _message_takeout(tg):
