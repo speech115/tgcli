@@ -98,9 +98,10 @@ tg --json doctor --connect
 
 ### Give it to your agent
 
-The tgcli plugin carries the skill and a session-start check that says when
-`tg` is missing or not logged in. One marketplace in this repository serves
-all three agents:
+The tgcli plugin carries the skill, a session-start check that says when
+`tg` is missing or not logged in, and, in Claude Code, a hook that asks the
+owner to approve each commit ([below](#the-owner-approves-each-commit-in-claude-code)).
+One marketplace in this repository serves all three agents:
 
 | Agent | Install the plugin |
 |---|---|
@@ -186,6 +187,41 @@ tg --json send --commit p_9f3a
 - After a failed commit, retry the same preview id; never make a second preview. A `send` or `forward` carries its stored `random_id`, so the retry confirms the first dispatch instead of duplicating it.
 - `--readonly`, `TGCLI_READONLY=1` and `TGCLI_NO_SEND=1` block mutations with exit 2 before any request. `clone sync` and `tg run --write` mint no preview but are gated the same way.
 - Every committed mutation is in the audit log.
+
+### The owner approves each commit in Claude Code
+
+`tg hook claude-code` is a Claude Code `PreToolUse` hook for Bash. Before a
+command that runs `tg ... --commit ID`, it answers `ask` with the stored
+preview (action, chat, account, text), so the owner allows or denies that
+exact write in Claude Code's permission prompt, in auto mode too. It never
+allows or denies on its own, opens no session, writes nothing, and says
+nothing about other commands ([ADR-0136](decisions/ADR-0136-the-owner-approves-each-commit-in-the-agents-permission-prompt.md)).
+The tgcli plugin installs it. Without the plugin, add it to
+`~/.claude/settings.json` (merge into an existing `hooks` object), with the
+absolute path of `tg` if Claude Code's `PATH` lacks it:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "tg hook claude-code", "timeout": 10 }]
+      }
+    ]
+  }
+}
+```
+
+Update `tg` first: one without the `hook` command exits 1 on every Bash
+call, which Claude Code reports as a failed hook before it runs the command
+unasked. This prints an `ask` when the hook works:
+
+```bash
+echo '{"tool_name":"Bash","tool_input":{"command":"tg send --commit p_x"}}' | tg hook claude-code
+```
+
+A command without `--commit` costs about 45 ms and writes no journal row.
 
 ## Operations
 

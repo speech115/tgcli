@@ -23,6 +23,22 @@ def parse(chat: str) -> int | str:
     return chat
 
 
+SAVED_MESSAGES = "Saved Messages"
+
+
+def display_name(entity) -> str:
+    """A chat's name as Telegram shows it to the owner; their own chat is
+    Saved Messages, not their first name."""
+    if getattr(entity, "is_self", None) is True:
+        return SAVED_MESSAGES
+    return (
+        getattr(entity, "title", None)
+        or getattr(entity, "first_name", None)
+        or getattr(entity, "username", None)
+        or str(getattr(entity, "id", ""))
+    )
+
+
 def marked_peer_id(entity) -> int | None:
     try:
         return utils.get_peer_id(entity)

@@ -202,6 +202,12 @@ COMMANDS: dict[str, Command] = {
         prepare=preflight.limit("clone sync"),
     ),
     "doctor": Command(kind="local-read", needs="config", run=_handler("doctor")),
+    "hook claude-code": Command(
+        kind="local-read",
+        needs="none",
+        run=_lazy("tgcli.claude_hook", "run"),
+        emit="none",
+    ),
     "setup": Command(
         kind="write",
         needs="none",

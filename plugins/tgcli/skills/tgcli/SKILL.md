@@ -80,9 +80,23 @@ Send, edit, delete, forward and `clone init` are two steps: `--preview`
 returns a single-use `preview_id` valid for five minutes, and `--commit ID`
 sends exactly that; any other flag beside `--commit` is a usage error.
 
+- Show the preview's chat and text and commit only after the owner approves
+  in chat, unless tg's hook asks them for you. Codex and other hosts have
+  no hook. In Claude Code, check once per session: `~/.claude/settings.json`
+  has a `PreToolUse` hook running `tg hook claude-code`, or `tgcli@tgcli` in
+  its `enabledPlugins`. If you cannot confirm it, ask in chat.
+- With the hook, the owner approves each commit in Claude Code's permission
+  prompt, which shows the stored preview's chat, account and text. If the
+  owner named the chat and the text, do not ask again in chat; if you chose
+  the chat, the wording or the file, show the preview in chat first. Run
+  each commit as its own Bash call with the literal id, `tg --json send
+  --commit p_...`: no shell variable, no preview and commit chained in one
+  command, or the prompt cannot show the message. If the owner denies it,
+  nothing ran: stop, and commit again only if they ask.
 - Make one preview. If the commit exits 1, rerun the same `--commit ID`;
   never make a second preview. A send or forward retry carries the same
-  `random_id`, so it cannot duplicate.
+  `random_id`, so it cannot duplicate. With the hook the rerun asks the
+  owner again.
 - A forward commit exits 2 if the message was edited since its preview:
   preview again and show the new content. A retry after exit 1 skips this
   check and only re-asks Telegram, so it never forwards twice.
@@ -90,6 +104,13 @@ sends exactly that; any other flag beside `--commit` is a usage error.
   stop.
 - Exit 2 "preview is already used": it finished; check the chat instead of
   making a new preview.
+
+After a write, tell the owner in one short sentence in their language: what
+you did, the chat by name (`to.name` in a send or forward preview), and the
+text, shortened if long. For example: `Sent "test" to Saved Messages.` Leave
+out message, peer and preview ids, peer types, field names and commands.
+Name the account only when it is not the default. Add more only if
+something went wrong or the owner asks.
 
 `--format {plain,md,html}`: `send` defaults to `md`, `edit` to `plain`. `html`
 covers the full entity set, including `<tg-spoiler>`, `<blockquote

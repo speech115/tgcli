@@ -32,6 +32,7 @@ LOCAL_READS = {
     "archive status",
     "clone status",
     "doctor",
+    "hook claude-code",
 }
 GATED_WRITES = {
     "accounts login": ["accounts", "login", "spare", "--phone", "+10000000000"],

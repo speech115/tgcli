@@ -36,6 +36,7 @@ async def prepare_edit(
     payload = {
         "kind": "edit",
         "chat": chat,
+        "chat_name": chatref.display_name(entity),
         "message_id": message_id,
         "old_text": message.text or "",
         "text": text,
@@ -75,6 +76,7 @@ async def prepare_delete(tg, chat: str, message_id: int) -> dict:
     payload = {
         "kind": "delete",
         "chat": chat,
+        "chat_name": chatref.display_name(entity),
         "message_id": message_id,
         "text": message.text or "",
     }

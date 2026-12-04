@@ -9,7 +9,7 @@
     {
       "name": "tgcli",
       "source": "./plugins/tgcli",
-      "description": "The tgcli skill, and a session-start check that tells the agent when tg is missing or not logged in.",
+      "description": "The tgcli skill, a session-start check that tells the agent when tg is missing or not logged in, and a hook that asks the owner to approve each Telegram commit in Claude Code's permission prompt, showing the message.",
       "category": "productivity",
       "homepage": "https://github.com/speech115/tgcli"
     }

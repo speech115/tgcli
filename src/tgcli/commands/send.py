@@ -15,13 +15,7 @@ from tgcli.messages import body_text, message_to_dict
 
 
 def _target_to_dict(entity) -> dict:
-    name = (
-        getattr(entity, "title", None)
-        or getattr(entity, "first_name", None)
-        or getattr(entity, "username", None)
-        or str(getattr(entity, "id", ""))
-    )
-    return {"id": entity.id, "name": name}
+    return {"id": entity.id, "name": chatref.display_name(entity)}
 
 
 async def _entity(tg, chat: str):

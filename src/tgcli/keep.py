@@ -11,6 +11,10 @@ process exactly as before.
 This module imports only the standard library and tgcli's config, so the fast
 path never pays for Telethon. `KEPT` lists the commands a keeper answers; they
 only read, so a request whose answer was lost is simply run again here.
+
+`tg hook claude-code` (`HOOK_ARGV`) is answered first, before the parser and
+the journal: Claude Code runs it before every Bash command, so a command that
+commits nothing costs one stdin read.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ from tgcli.config import Account, load_config, resolve_account, validate_role_na
 from tgcli.state_paths import ensure_state_dir, state_dir
 
 KEPT = frozenset({"dialogs", "read", "search", "message", "info", "resolve"})
+HOOK_ARGV = ["hook", "claude-code"]
 
 DEFAULT_IDLE_SECONDS = 300
 DEFAULT_TIMEOUT_SECONDS = 60.0
@@ -363,6 +368,10 @@ def _emit(reply: dict) -> int:
 
 
 def entrypoint() -> None:
+    if sys.argv[1:] == HOOK_ARGV:
+        from tgcli import claude_hook
+
+        sys.exit(claude_hook.main())
     try:
         code = try_kept(sys.argv[1:])
     except KeyboardInterrupt:

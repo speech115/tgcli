@@ -153,6 +153,7 @@ async def preview_init(
             "no_comments": no_comments,
             "protected": bool(getattr(entity, "noforwards", False)),
             "approximate_message_count": total,
+            "peers_to_create": peers_to_create,
         }
     )
     return {

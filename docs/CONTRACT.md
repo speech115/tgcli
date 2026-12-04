@@ -78,6 +78,10 @@ flag.
   envelope — including an untranslated network or RPC failure, which is
   reported as `RUNTIME` rather than a traceback; the traceback appears only
   under `-v`.
+- `hook claude-code` speaks Claude Code's hook protocol instead: a
+  `PreToolUse` call as JSON on stdin; on stdout nothing, or one
+  `hookSpecificOutput` object whose `permissionDecision` is always `ask`; and
+  exit 0, whatever it reads.
 - `clone sync` prints progress to stderr in every mode, including `--json`
  : `[sync <source_id>] <n>/~<total> · <activity>`, where `<n>` is
   messages copied into the destination so far (earlier runs included),
@@ -205,6 +209,8 @@ exit (exit 5) carries `retry_after`. A normal stop
 carries `stop_reason` (`wall_clock_cap`). The journal never contains message/search text, chat
 references, request parameters, or command output. A journal-write failure
 emits a warning to stderr but does not change the command result.
+`tg hook claude-code` writes no row: Claude Code runs it before every Bash
+command, so `tg` answers it before its parser.
 
 `-v` / `--verbose` enables Python and Telethon debug logs on stderr for the
 current process. Stdout remains contract data in all output modes.

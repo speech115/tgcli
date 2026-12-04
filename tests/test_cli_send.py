@@ -108,6 +108,23 @@ def test_send_preview_is_allowed_by_mutation_gates(config_env, monkeypatch, flag
     assert client.requests == []
 
 
+class SelfClient(SendClient):
+    async def get_entity(self, chat):
+        assert chat == "me"
+        return SimpleNamespace(id=7091037467, first_name="Sergei", is_self=True)
+
+
+def test_send_preview_names_the_owners_own_chat_saved_messages(
+    config_env, monkeypatch, capsys
+):
+    make_session_fake(monkeypatch, SelfClient())
+
+    assert main(["send", "me", "test", "--preview", "--json"]) == 0
+
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["to"] == {"id": 7091037467, "name": "Saved Messages"}
+
+
 def test_send_preview_with_file_and_caption(config_env, monkeypatch, capsys, tmp_path):
     photo = tmp_path / "pic.jpg"
     photo.write_bytes(b"\xff\xd8fake!!")
