@@ -54,6 +54,7 @@ _REDIRECT_FD = re.compile(r"(?<![^\s;&|()])\d+(?=[<>])")
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 _SHELL_FEED = re.compile(r"(^|[\s|;&(])(sh|bash|zsh|dash|ksh)(\s|$)")
 _PUNCTUATION = ";&|()<>\n`"
+_COMMENT = re.compile(r"(?m)(?:^|(?<=\s))#.*$")
 
 _KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{"})
 _LAUNCHERS = frozenset(
@@ -104,7 +105,9 @@ Finding = Commit | Unreadable
 
 def main() -> int:
     """Answer one hook call from stdin; the entry point `tg` runs."""
-    answer = decide(sys.stdin.read())
+    stream = getattr(sys.stdin, "buffer", None)
+    raw = sys.stdin.read() if stream is None else stream.read().decode(errors="replace")
+    answer = decide(raw)
     if answer is not None:
         sys.stdout.write(answer + "\n")
     return 0
@@ -178,9 +181,10 @@ def scan(command: str, depth: int = 0) -> list[Finding]:
     try:
         words = _words(_REDIRECT_FD.sub("", text))
     except ValueError:
-        if _names_tg(text):
-            return [*findings, Unreadable()]
-        return findings
+        try:
+            words = _words(_REDIRECT_FD.sub("", _COMMENT.sub("", text)))
+        except ValueError:
+            return [*findings, Unreadable()] if _names_tg(text) else findings
     for simple in _simple_commands(words):
         findings.extend(_scan_simple(simple, depth))
     return findings
@@ -231,14 +235,23 @@ def _words(text: str) -> list[str]:
 
 
 def _simple_commands(words: list[str]) -> Iterator[list[str]]:
-    """Split shell words at operators; drop redirections and their targets."""
+    """Split shell words at operators; drop redirections and their targets,
+    and comments up to the end of their line."""
     current: list[str] = []
     skip_target = False
+    comment = False
     for word in words:
+        operator = bool(word) and set(word) <= set(_PUNCTUATION)
+        if comment and not (operator and "\n" in word):
+            continue
+        comment = False
         if skip_target:
             skip_target = False
             continue
-        if word and all(char in _PUNCTUATION for char in word):
+        if word.startswith("#"):
+            comment = True
+            continue
+        if operator:
             if set(word) <= set("<>&") and set(word) & set("<>"):
                 skip_target = True
                 continue

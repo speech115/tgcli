@@ -113,6 +113,10 @@ def preview(payload: dict = SEND, **kwargs) -> str:
         "tg send \\\n  --commit {id}",
         "cat > /tmp/note <<'EOF'\nit's a note\nEOF\ntg send --commit {id}",
         "bash <<EOF\ntg send --commit {id}\nEOF",
+        "tg send --commit {id} # approved by the owner",
+        "tg send --commit {id}  # don't wait for a reply",
+        "# send it now\ntg send --commit {id}",
+        "ls # list first\ntg send --commit {id}",
     ],
 )
 def test_a_commit_asks_with_the_stored_preview(monkeypatch, capsys, command):
@@ -296,6 +300,7 @@ def test_a_failure_while_checking_a_commit_still_asks(monkeypatch, capsys, tmp_p
         "rg -n 'tg send --commit' docs",
         "cat > notes.md <<'EOF'\ntg send --commit p_abc\nEOF",
         "# tg send --commit p_abc",
+        "ls # then tg send --commit p_abc; tg send --commit p_abc",
         "tg send --commit p_abc --help",
         "tg-serve --commit p_abc",
     ],
@@ -315,6 +320,20 @@ def test_a_command_that_commits_nothing_gets_no_answer(monkeypatch, capsys, comm
 )
 def test_input_that_is_not_a_bash_call_gets_no_answer(monkeypatch, capsys, stdin):
     silent(monkeypatch, capsys, stdin)
+
+
+def test_undecodable_input_gets_an_answer_and_exit_0(monkeypatch, capsys):
+    command = f"tg send --commit {preview()}"
+    raw = call(command).encode().replace(b"Send it", b"Send \xff it")
+    monkeypatch.setattr(sys, "argv", ["tg", "hook", "claude-code"])
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw)))
+
+    with pytest.raises(SystemExit) as stop:
+        keep.entrypoint()
+
+    assert stop.value.code == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["hookSpecificOutput"]["permissionDecisionReason"] == SEND_CARD
 
 
 def test_the_hook_changes_no_state(monkeypatch, capsys, tmp_path):

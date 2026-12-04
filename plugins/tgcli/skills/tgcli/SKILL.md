@@ -80,20 +80,19 @@ Send, edit, delete, forward and `clone init` are two steps: `--preview`
 returns a single-use `preview_id` valid for five minutes, and `--commit ID`
 sends exactly that; any other flag beside `--commit` is a usage error.
 
-- If you chose the chat, the wording or the file, show the preview and ask
-  in chat before the commit.
-- Claude Code with tg's hook (the tgcli plugin, or a `PreToolUse` hook that
-  runs `tg hook claude-code` in `~/.claude/settings.json`): the owner
-  approves each commit in the permission prompt, which shows the stored
-  preview's chat, account and text. If the owner named the chat and the
-  text, do not ask again in chat. Run each commit as its own Bash call with
-  the literal id, `tg --json send --commit p_...`: no shell variable, no
-  preview and commit chained in one command, or the prompt cannot show the
-  message. If the owner denies it, nothing ran: stop, and commit again only
-  if they ask.
-- Without the hook (Codex, other hosts, or a Claude Code where you cannot
-  find it), show the preview's chat and text and commit only after the
-  owner approves in chat.
+- Show the preview's chat and text and commit only after the owner approves
+  in chat, unless tg's hook asks them for you. Codex and other hosts have
+  no hook. In Claude Code, check once per session: `~/.claude/settings.json`
+  has a `PreToolUse` hook running `tg hook claude-code`, or `tgcli@tgcli` in
+  its `enabledPlugins`. If you cannot confirm it, ask in chat.
+- With the hook, the owner approves each commit in Claude Code's permission
+  prompt, which shows the stored preview's chat, account and text. If the
+  owner named the chat and the text, do not ask again in chat; if you chose
+  the chat, the wording or the file, show the preview in chat first. Run
+  each commit as its own Bash call with the literal id, `tg --json send
+  --commit p_...`: no shell variable, no preview and commit chained in one
+  command, or the prompt cannot show the message. If the owner denies it,
+  nothing ran: stop, and commit again only if they ask.
 - Make one preview. If the commit exits 1, rerun the same `--commit ID`;
   never make a second preview. A send or forward retry carries the same
   `random_id`, so it cannot duplicate. With the hook the rerun asks the
