@@ -39,11 +39,8 @@ reviews:
   path_instructions:
     - path: "**/*.py"
       instructions: >-
-        Look for correctness and safety issues only: a Telegram mutation that
-        skips preview/commit or the readonly gate, audit written after the
-        mutation, state written without tgcli.atomic.replace_text, contract
-        data or diagnostics on the wrong stream, exit codes outside errors.py,
-        and leaked secrets or phone numbers. Do not repeat ruff or ty.
+        Look for logic bugs, race conditions, data loss, leaked secrets/phones,
+        or broken external contracts. Do not repeat ruff, ty, or check-bans.py.
   tools:
     ruff:
       enabled: false
