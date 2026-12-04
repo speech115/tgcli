@@ -42,5 +42,11 @@ def assert_snapshot(name: str, data) -> None:
     if os.environ.get("UPDATE_SNAPSHOTS") == "1":
         path.write_text(rendered + "\n")
         return
-    assert path.exists(), f"no snapshot {path.name}; run with UPDATE_SNAPSHOTS=1"
-    assert rendered == path.read_text().rstrip("\n"), f"{path.name} changed"
+    assert path.exists(), (
+        f"no snapshot {path.name}; generate with "
+        "UPDATE_SNAPSHOTS=1 uv run pytest tests/test_json_snapshots.py"
+    )
+    assert rendered == path.read_text().rstrip("\n"), (
+        f"{path.name} changed; if intended, regenerate with "
+        "UPDATE_SNAPSHOTS=1 uv run pytest tests/test_json_snapshots.py"
+    )

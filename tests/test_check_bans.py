@@ -157,3 +157,77 @@ def test_ban_check_rejects_async_except_exception_without_abort_guard(tmp_path):
         "        return False\n"
     )
     assert _run(tmp_path).returncode == 0
+
+
+def test_ban_check_rejects_write_bytes_in_state_module(tmp_path):
+    _write_minimal_tree(tmp_path)
+    module = tmp_path / "src/tgcli/cooldown.py"
+    module.write_text("def save(path, raw):\n    path.write_bytes(raw)\n")
+
+    result = _run(tmp_path)
+
+    assert result.returncode == 1
+    assert "cooldown.py:2 calls write_bytes" in result.stdout
+
+
+def test_ban_check_rejects_direct_stdout_and_stderr_writes(tmp_path):
+    _write_minimal_tree(tmp_path)
+    module = tmp_path / "src/tgcli/commands/read.py"
+    module.parent.mkdir(parents=True, exist_ok=True)
+    module.write_text(
+        "import sys\n"
+        "def emit():\n"
+        "    sys.stdout.write('hi\\n')\n"
+        "    sys.stderr.write('warn\\n')\n"
+    )
+
+    result = _run(tmp_path)
+
+    assert result.returncode == 1
+    assert "read.py:3 writes directly to sys.stdout" in result.stdout
+    assert "read.py:4 writes directly to sys.stderr" in result.stdout
+
+    allowed = tmp_path / "src/tgcli/output.py"
+    allowed.write_text(module.read_text())
+    module.unlink()
+    assert _run(tmp_path).returncode == 0
+
+
+def test_ban_check_rejects_exit_codes_outside_errors_and_entrypoints(tmp_path):
+    _write_minimal_tree(tmp_path)
+    module = tmp_path / "src/tgcli/commands/info.py"
+    module.parent.mkdir(parents=True, exist_ok=True)
+    module.write_text(
+        "import sys\n"
+        "class RogueError(Exception):\n"
+        "    exit_code = 9\n"
+        "def fail():\n"
+        "    sys.exit(2)\n"
+        "def boom():\n"
+        "    raise SystemExit(3)\n"
+    )
+
+    result = _run(tmp_path)
+
+    assert result.returncode == 1
+    assert "info.py:3 defines exit_code outside tgcli.errors" in result.stdout
+    assert "info.py:5 calls sys.exit" in result.stdout
+    assert "info.py:7 raises SystemExit" in result.stdout
+
+
+def test_ban_check_rejects_direct_telegram_client_construction(tmp_path):
+    _write_minimal_tree(tmp_path)
+    module = tmp_path / "src/tgcli/commands/info.py"
+    module.parent.mkdir(parents=True, exist_ok=True)
+    module.write_text(
+        "from telethon import TelegramClient\n"
+        "from telethon.sessions import SQLiteSession\n"
+        "def make():\n"
+        "    return TelegramClient(SQLiteSession('s'), 1, 'h')\n"
+    )
+
+    result = _run(tmp_path)
+
+    assert result.returncode == 1
+    assert "info.py:4 constructs TelegramClient directly" in result.stdout
+    assert "info.py:4 constructs SQLiteSession directly" in result.stdout

@@ -5,13 +5,20 @@
 - Every ``iter_messages`` call passes ``wait_time``: Telethon otherwise reads
   history pages back to back.
 - State read back later is written through ``tgcli.atomic.replace_text``,
-  never a bare ``write_text`` a crash can leave half-written.
+  never bare ``write_text`` / ``write_bytes`` a crash can leave half-written.
 - Chat references resolve through ``tgcli.chatref.resolve`` or
   ``tgcli.chatref.resolve_input``, never bare ``chatref.parse(...)``: raw
   parsing skips marked peer-id verification and preview peer pinning.
 - Async ``except Exception`` handlers that swallow errors must re-raise
   ``tg_errors.RUN_ABORTING_ERRORS`` or ``tg_errors.NOT_REFUSALS`` first so
   floods and dead sessions are never masked as warnings (ADR-0129).
+- Direct stdout/stderr writes stay inside ``output.py`` and the CLI/server
+  wrappers; commands emit data via ``output.emit_*`` and diagnostics via
+  ``output.note()``.
+- Exit codes and process exits stay centralized in ``errors.py`` and the CLI
+  entrypoints, never scattered through command handlers.
+- ``TelegramClient`` / ``SQLiteSession`` are constructed only in ``session.py``
+  and ``client.py`` so every connection uses tgcli's pacing and lock checks.
 """
 
 from __future__ import annotations
@@ -28,10 +35,10 @@ def _state_write_errors(path: Path, relative: str) -> list[str]:
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "write_text"
+            and node.func.attr in {"write_text", "write_bytes"}
         ):
             errors.append(
-                f"{relative}:{node.lineno} calls write_text; state files must "
+                f"{relative}:{node.lineno} calls {node.func.attr}; state files must "
                 "go through tgcli.atomic.replace_text"
             )
     return errors
@@ -157,17 +164,136 @@ def _swallowed_abort_errors(path: Path, relative: str) -> list[str]:
     return errors
 
 
+STREAM_WRITE_ALLOWLIST = frozenset(
+    {
+        "src/tgcli/claude_hook.py",
+        "src/tgcli/output.py",
+        "src/tgcli/cli.py",
+        "src/tgcli/keep.py",
+        "src/tgcli/serve.py",
+    }
+)
+
+EXIT_ALLOWLIST = frozenset(
+    {
+        "src/tgcli/errors.py",
+        "src/tgcli/cli.py",
+        "src/tgcli/keep.py",
+        "src/tgcli/serve.py",
+    }
+)
+
+RAW_CLIENT_ALLOWLIST = frozenset(
+    {
+        "src/tgcli/session.py",
+        "src/tgcli/client.py",
+    }
+)
+
+
+def _stream_write_errors(path: Path, relative: str) -> list[str]:
+    """Contract data and diagnostics go through tgcli.output, never raw streams."""
+    tree = ast.parse(path.read_text(), filename=str(path))
+    errors: list[str] = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"write", "writelines"}
+            and isinstance(node.func.value, ast.Attribute)
+            and isinstance(node.func.value.value, ast.Name)
+            and node.func.value.value.id == "sys"
+            and node.func.value.attr in {"stdout", "stderr"}
+        ):
+            stream = node.func.value.attr
+            errors.append(
+                f"{relative}:{node.lineno} writes directly to sys.{stream}; "
+                "use tgcli.output.emit_json/emit_readable for stdout and "
+                "tgcli.output.note() for stderr"
+            )
+    return errors
+
+
+def _exit_code_errors(path: Path, relative: str) -> list[str]:
+    """Exit codes live in tgcli.errors; command handlers raise instead of exiting."""
+    tree = ast.parse(path.read_text(), filename=str(path))
+    errors: list[str] = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and (
+                (node.func.value.id == "sys" and node.func.attr == "exit")
+                or (node.func.value.id == "os" and node.func.attr == "_exit")
+            )
+        ):
+            target = f"{node.func.value.id}.{node.func.attr}"
+            errors.append(
+                f"{relative}:{node.lineno} calls {target}; "
+                "raise a tgcli.errors.TgcliError subclass instead"
+            )
+        elif isinstance(node, ast.Raise) and node.exc is not None:
+            exc = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+            if isinstance(exc, ast.Name) and exc.id == "SystemExit":
+                errors.append(
+                    f"{relative}:{node.lineno} raises SystemExit; "
+                    "raise a tgcli.errors.TgcliError subclass instead"
+                )
+        elif isinstance(node, ast.ClassDef):
+            for stmt in node.body:
+                if isinstance(stmt, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == "exit_code"
+                    for t in stmt.targets
+                ):
+                    errors.append(
+                        f"{relative}:{stmt.lineno} defines exit_code outside "
+                        "tgcli.errors; keep all exit codes in tgcli/errors.py"
+                    )
+    return errors
+
+
+def _raw_client_errors(path: Path, relative: str) -> list[str]:
+    """All Telethon clients open through tgcli.session so pacing and locks apply."""
+    tree = ast.parse(path.read_text(), filename=str(path))
+    errors: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = (
+            func.id
+            if isinstance(func, ast.Name)
+            else func.attr
+            if isinstance(func, ast.Attribute)
+            else None
+        )
+        if name in {"TelegramClient", "SQLiteSession"}:
+            errors.append(
+                f"{relative}:{node.lineno} constructs {name} directly; "
+                "open sessions through tgcli.session or tgcli.authclient"
+            )
+    return errors
+
+
 def check(root: Path) -> list[str]:
     errors: list[str] = []
     for path in sorted((root / "src/tgcli").rglob("*.py")):
         relative = path.relative_to(root).as_posix()
-        errors.extend(_state_write_errors(path, relative))
+        if relative != "src/tgcli/atomic.py":
+            errors.extend(_state_write_errors(path, relative))
         if relative != "src/tgcli/tg_errors.py":
             errors.extend(_flood_class_errors(path, relative))
         if relative != "src/tgcli/chatref.py":
             errors.extend(_raw_chatref_parse_errors(path, relative))
         if relative not in ABORT_GUARD_ALLOWLIST:
             errors.extend(_swallowed_abort_errors(path, relative))
+        if relative not in STREAM_WRITE_ALLOWLIST:
+            errors.extend(_stream_write_errors(path, relative))
+        if relative not in EXIT_ALLOWLIST:
+            errors.extend(_exit_code_errors(path, relative))
+        if relative not in RAW_CLIENT_ALLOWLIST:
+            errors.extend(_raw_client_errors(path, relative))
         errors.extend(_unpaced_history_errors(path, relative))
     return errors
 

@@ -82,6 +82,6 @@ That project is archived, and tgcli replaces it. Paste the install line. The age
 
 ## For developers
 
-The `tg` command, its JSON contract, manual install and operations: [docs/DEVELOPERS.md](docs/DEVELOPERS.md). Agents start with [SKILL.md](SKILL.md).
+The `tg` command, flags (`tg COMMAND --help`), and development rules: [AGENTS.md](AGENTS.md). Agents start with [SKILL.md](SKILL.md).
 
 Third-party tool, not affiliated with Telegram. [MIT](LICENSE) © speech115.

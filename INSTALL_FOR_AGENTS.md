@@ -431,4 +431,4 @@ the session named **tgcli**.
 | Exit 5 with `retry_after` | Telegram asked to slow down. Wait that many seconds, then run the command once more. |
 
 Commands, exit codes and safety rules for everyday use are in
-[SKILL.md](SKILL.md) and [docs/CONTRACT.md](docs/CONTRACT.md).
+[SKILL.md](SKILL.md) and `tg COMMAND --help`.

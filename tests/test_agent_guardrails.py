@@ -32,6 +32,7 @@ def test_agent_settings_make_sessions_readonly_and_wire_the_hook():
     settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
 
     assert settings["env"]["TGCLI_READONLY"] == "1"
+    assert settings["env"]["UV_FROZEN"] == "1"
     bash_hooks = [
         hook["command"]
         for entry in settings["hooks"]["PreToolUse"]
@@ -39,6 +40,7 @@ def test_agent_settings_make_sessions_readonly_and_wire_the_hook():
         for hook in entry["hooks"]
     ]
     assert any("guard_session_files.py" in command for command in bash_hooks)
+    assert not any("pyright" in name for name in settings.get("enabledPlugins", {}))
 
 
 @pytest.mark.parametrize(

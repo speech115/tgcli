@@ -14,7 +14,7 @@ run() {
   "$@"
 }
 
-run env UV_CONFIG_FILE=/dev/null uv lock --check
+run env -u UV_FROZEN UV_CONFIG_FILE=/dev/null uv lock --check
 run uv run --frozen ruff check .
 run uv run --frozen ruff format --check .
 run uv run --frozen python scripts/check-bans.py
