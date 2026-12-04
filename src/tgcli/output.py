@@ -1,4 +1,4 @@
-"""The only module allowed to write to stdout (docs/CONTRACT.md §2)."""
+"""The only module allowed to write to stdout and stderr."""
 
 import json
 import sys
@@ -10,6 +10,8 @@ _CONTROLS = dict.fromkeys(
     [*range(0x00, 0x20), 0x7F, *range(0x80, 0xA0)],
     None,
 )
+
+_NOTE_CONTROLS = {k: v for k, v in _CONTROLS.items() if k != 0x0A}
 
 
 _JSON_CONTROL_ESCAPES = {code: f"\\u{code:04x}" for code in range(0x7F, 0xA0)}
@@ -43,7 +45,8 @@ def emit_readable(data) -> None:
 
 
 def note(message: str) -> None:
-    sys.stderr.write(message + "\n")
+    cleaned = mask_phones_in_text(message).translate(_NOTE_CONTROLS)
+    sys.stderr.write(cleaned + "\n")
 
 
 def emit_error(err: TgcliError, *, as_json: bool) -> None:

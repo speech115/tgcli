@@ -1,4 +1,4 @@
-"""Exit codes live here and nowhere else (docs/CONTRACT.md §4)."""
+"""Exit codes live here and nowhere else."""
 
 
 class TgcliError(Exception):

@@ -1,10 +1,11 @@
 """Ratchet code comments down to zero.
 
-Decisions live in docs/decisions (ADR-0132), not in comments. Tool directives
-(``type: ignore``, ``noqa``, ``pragma: no cover``, ``ty: ignore``) and a
-first-line shebang are not comments. Every other comment counts against
-``scripts/comment-baseline.json``: a file may not gain one, and a file that
-lost some must lower its entry (``--update``) so the fence only tightens.
+Record non-obvious decisions in docstrings, test names, or commit messages,
+not inline comments. Tool directives (``type: ignore``, ``noqa``,
+``pragma: no cover``, ``ty: ignore``) and a first-line shebang are not
+comments. Every other comment counts against ``scripts/comment-baseline.json``:
+a file may not gain one, and a file that lost some must lower its entry
+(``--update``) so the fence only tightens.
 """
 
 from __future__ import annotations
@@ -171,8 +172,8 @@ def main(argv: list[str] | None = None) -> int:
             for line, text in items:
                 print(f"  {relative}:{line}: {text}", file=sys.stderr)
         print(
-            "check-comments: no new comments; record a decision in "
-            "docs/decisions instead (ADR-0132)",
+            "check-comments: no new comments; record non-obvious reasons in "
+            "a docstring, test name, or commit message instead",
             file=sys.stderr,
         )
         return 1

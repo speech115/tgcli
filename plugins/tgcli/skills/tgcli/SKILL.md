@@ -163,5 +163,5 @@ chat and `wait_time=3` on `client.iter_messages`.
   once until then. Exit 2 `clone <id> is busy`: another run holds the clone.
 - `clone init --commit` creates 1–2 Telegram peers (`peers_to_create` in the
   preview). Keep to about one such init per account per day.
-- A program that runs many commands in a row starts `tg-serve` once instead:
-  [docs/DEVELOPERS.md](docs/DEVELOPERS.md#tg-serve-protocol).
+- A program that runs many commands in a row starts `tg-serve` once instead
+  (`tg-serve --help`).

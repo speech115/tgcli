@@ -29,3 +29,12 @@ def test_emit_readable_is_the_json_document_indented_and_escaped(capsys):
     assert out.startswith('{\n  "s"')
     assert "\x7f" not in out and "\x9b" not in out
     assert json.loads(out) == {"s": hostile, "ru": "привет"}
+
+
+def test_note_masks_phones_and_strips_controls_while_keeping_newlines(capsys):
+    output.note("warning for +79991234567: \x1b[31mboom\r\nline2")
+    err = capsys.readouterr().err
+    assert "+79991234567" not in err
+    assert "\x1b" not in err
+    assert "\r" not in err
+    assert "boom\nline2\n" in err
