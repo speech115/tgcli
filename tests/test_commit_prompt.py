@@ -25,7 +25,6 @@ def test_send_names_the_chat_account_options_and_text():
             "\n"
             "тест"
         ),
-        button="Send",
     )
 
 
@@ -43,7 +42,6 @@ def test_send_of_a_file_names_the_file_and_its_size(monkeypatch, tmp_path):
     assert render(payload, "main") == Prompt(
         title="Send this file?",
         message="To: Alice\nAccount: main\nFile: ~/Desktop/report.pdf (2.3 MB)",
-        button="Send",
     )
 
 
@@ -77,7 +75,6 @@ def test_edit_shows_the_text_before_and_after():
         message=(
             "Chat: Chan\nAccount: work\n\nBefore:\nMeet at 5\n\nAfter:\nMeet at 6"
         ),
-        button="Edit",
     )
 
 
@@ -87,7 +84,6 @@ def test_delete_shows_the_message_that_goes_away():
     assert render(payload, "main") == Prompt(
         title="Delete this message for everyone?",
         message="Chat: Chan\nAccount: main\n\n(a message without text)",
-        button="Delete",
     )
 
 
@@ -115,7 +111,6 @@ def test_forward_shows_where_from_where_to_and_how():
             "\n"
             "Q3 report"
         ),
-        button="Forward",
     )
 
 
@@ -139,7 +134,6 @@ def test_clone_init_says_what_it_creates():
             "Creates 2 new Telegram chats on this account\n"
             "About 1200 messages to copy"
         ),
-        button="Create",
     )
 
 
@@ -149,7 +143,6 @@ def test_an_unknown_kind_still_names_its_action_chat_and_text():
     assert render(payload, "main") == Prompt(
         title="Allow this Telegram write?",
         message="Action: pin\nChat: @chan\nAccount: main\n\npinned words",
-        button="Allow",
     )
 
 

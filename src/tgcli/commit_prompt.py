@@ -1,9 +1,10 @@
-"""What the owner reads in the dialog before a commit writes to Telegram.
+"""What the owner reads before a commit writes to Telegram.
 
-Rendered from the preview tgcli stored, never from the commit's argv. Names
-and texts come from Telegram users and agents: invisible and bidi characters
-are made visible, and long text is cut where the dialog says so. A preview of
-a kind not listed here still names its action, chat and text.
+`tg hook claude-code` puts it in Claude Code's permission prompt. Rendered
+from the preview tgcli stored, never from the commit's argv. Names and texts
+come from Telegram users and agents: invisible and bidi characters are made
+visible, and long text is cut where the prompt says so. A preview of a kind
+not listed here still names its action, chat and text.
 """
 
 from __future__ import annotations
@@ -32,7 +33,6 @@ _SOURCE_KINDS = {
 class Prompt:
     title: str
     message: str
-    button: str
 
 
 def render(payload: dict, account: str) -> Prompt:
@@ -57,7 +57,6 @@ def _send(payload: dict, account: str) -> Prompt:
     return Prompt(
         title="Send this file?" if file else "Send this message?",
         message=_with_text(lines, payload.get("text")),
-        button="Send",
     )
 
 
@@ -72,15 +71,13 @@ def _edit(payload: dict, account: str) -> Prompt:
         "After:",
         _excerpt(payload.get("text") or ""),
     ]
-    return Prompt("Edit your message?", "\n".join(lines), "Edit")
+    return Prompt("Edit your message?", "\n".join(lines))
 
 
 def _delete(payload: dict, account: str) -> Prompt:
     lines = [f"Chat: {_chat(payload)}", f"Account: {account}"]
     text = payload.get("text") or "(a message without text)"
-    return Prompt(
-        "Delete this message for everyone?", _with_text(lines, text), "Delete"
-    )
+    return Prompt("Delete this message for everyone?", _with_text(lines, text))
 
 
 def _forward(payload: dict, account: str) -> Prompt:
@@ -95,9 +92,7 @@ def _forward(payload: dict, account: str) -> Prompt:
         lines.append("Without a notification")
     if payload.get("media_kind"):
         lines.append(f"Attachment: {_name(str(payload['media_kind']))}")
-    return Prompt(
-        "Forward this message?", _with_text(lines, payload.get("text")), "Forward"
-    )
+    return Prompt("Forward this message?", _with_text(lines, payload.get("text")))
 
 
 def _clone_init(payload: dict, account: str) -> Prompt:
@@ -115,7 +110,7 @@ def _clone_init(payload: dict, account: str) -> Prompt:
         lines.append("Replaces the existing copy")
     if payload.get("no_comments"):
         lines.append("Without comments")
-    return Prompt("Create a copy of this chat?", "\n".join(lines), "Create")
+    return Prompt("Create a copy of this chat?", "\n".join(lines))
 
 
 def _other(payload: dict, account: str) -> Prompt:
@@ -125,9 +120,7 @@ def _other(payload: dict, account: str) -> Prompt:
         f"Chat: {_peer(payload.get('to'), target)}",
         f"Account: {account}",
     ]
-    return Prompt(
-        "Allow this Telegram write?", _with_text(lines, payload.get("text")), "Allow"
-    )
+    return Prompt("Allow this Telegram write?", _with_text(lines, payload.get("text")))
 
 
 _KINDS: dict[str, Callable[[dict, str], Prompt]] = {

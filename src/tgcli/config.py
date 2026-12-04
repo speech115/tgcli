@@ -30,7 +30,6 @@ class Config:
     default_account: str | None
     accounts: dict[str, Account]
     archive_root: Path | None = None
-    commit_dialog: bool = True
 
 
 def validate_alias(alias: str) -> str:
@@ -139,24 +138,7 @@ def load_config(path: Path | None = None) -> Config:
         default_account=raw.get("default_account"),
         accounts=accounts,
         archive_root=archive_root,
-        commit_dialog=_parse_commit_dialog(raw.get("commit")),
     )
-
-
-def _parse_commit_dialog(raw_commit: object) -> bool:
-    """`[commit] dialog`: whether a Mac asks the owner before each commit.
-
-    Only an explicit `false` turns it off; any other value is an error, not a
-    guess either way.
-    """
-    if raw_commit is None:
-        return True
-    if not isinstance(raw_commit, dict):
-        raise ConfigError("commit must be a [commit] table")
-    dialog = raw_commit.get("dialog", True)
-    if not isinstance(dialog, bool):
-        raise ConfigError("commit.dialog must be true or false")
-    return dialog
 
 
 def _parse_archive_root(raw_archive: object) -> Path | None:

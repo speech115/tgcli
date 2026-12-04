@@ -28,7 +28,7 @@ Global flags (available on every command):
 | `--session-role <name>` | named session role beside the primary; omit for primary |
 | `--json` | machine output: one JSON document to stdout |
 | `--readonly` | hard-block any mutating call in this invocation |
-| `--timeout <sec>` | overall invocation deadline covering preflight and execution, in wall time (default 60; no default deadline for media, exports, `clone init\|sync`, or `archive backfill\|sync\|transcribe`, which own bounded work; `accounts login --continue` takes none; `setup` defaults to 900, the time a person has to finish its page; on a Mac, a commit's wait for the owner's confirmation dialog is not counted) |
+| `--timeout <sec>` | overall invocation deadline covering preflight and execution, in wall time (default 60; no default deadline for media, exports, `clone init\|sync`, or `archive backfill\|sync\|transcribe`, which own bounded work; `accounts login --continue` takes none; `setup` defaults to 900, the time a person has to finish its page) |
 | `--max-runtime <sec>` | explicit wall-clock cap for long runs: exhausting it is a normal stop (exit 0), with `stop_reason` and a resume pointer where the command keeps a cursor |
 | `-v/--verbose` | Python and Telethon debug diagnostics on stderr for this invocation |
 
@@ -78,6 +78,10 @@ flag.
   envelope — including an untranslated network or RPC failure, which is
   reported as `RUNTIME` rather than a traceback; the traceback appears only
   under `-v`.
+- `hook claude-code` speaks Claude Code's hook protocol instead: a
+  `PreToolUse` call as JSON on stdin; on stdout nothing, or one
+  `hookSpecificOutput` object whose `permissionDecision` is always `ask`; and
+  exit 0, whatever it reads.
 - `clone sync` prints progress to stderr in every mode, including `--json`
  : `[sync <source_id>] <n>/~<total> · <activity>`, where `<n>` is
   messages copied into the destination so far (earlier runs included),
@@ -107,7 +111,7 @@ flag.
 |------|---------|---------------|
 | 0 | success | |
 | 1 | runtime error | network (a lost connection ends `clone sync`/`init` and `archive sync` rather than degrading one item), unexpected exception |
-| 2 | blocked by safety policy | `--readonly` + mutating command, `TGCLI_NO_SEND`, a `forward --preview` from a protected chat, a first `forward --commit` of a message edited since its preview, a `setup` cancelled on its page or started while another `setup` runs, a `--commit` on a Mac that the owner declined, did not answer within 110 s, or whose confirmation dialog could not be shown (nothing is sent, and the preview stays usable until it expires) |
+| 2 | blocked by safety policy | `--readonly` + mutating command, `TGCLI_NO_SEND`, a `forward --preview` from a protected chat, a first `forward --commit` of a message edited since its preview, a `setup` cancelled on its page or started while another `setup` runs |
 | 3 | config/auth error | missing `--account` / `default_account`, dead session (any Telegram `UnauthorizedError`: revoked, expired, unregistered key, deactivated user — `needs reauthentication`), bad api_id, a session still busy after the wait below, an `archive sync`/`transcribe` already running for the account, a `media download` of the same message already running in another process |
 | 4 | not found | unknown dialog, message id, media; unknown alias on `accounts show\|remove` (lookup) |
 | 5 | rate limited | FloodWait longer than 30 s, or, in a mutation-safe session, a FloodWait longer than 30 s or a second one on the same send (`FLOOD_WAIT_X`, or `FLOOD_PREMIUM_WAIT_X`, the transfer speed limit of a non-Premium account: every "FloodWait" in this contract means either); `retry_after` in error JSON |
@@ -205,6 +209,8 @@ exit (exit 5) carries `retry_after`. A normal stop
 carries `stop_reason` (`wall_clock_cap`). The journal never contains message/search text, chat
 references, request parameters, or command output. A journal-write failure
 emits a warning to stderr but does not change the command result.
+`tg hook claude-code` writes no row: Claude Code runs it before every Bash
+command, so `tg` answers it before its parser.
 
 `-v` / `--verbose` enables Python and Telethon debug logs on stderr for the
 current process. Stdout remains contract data in all output modes.

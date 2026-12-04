@@ -15,4 +15,4 @@ git history (`git show 8cc38cf^:docs/decisions`).
 | [ADR-0133](ADR-0133-kept-connection-for-short-reads.md) | A kept connection for short reads |
 | [ADR-0134](ADR-0134-listener-instead-of-polling.md) | A listener instead of polling |
 | [ADR-0135](ADR-0135-telegram-remembers-a-commit.md) | Telegram remembers a commit |
-| [ADR-0136](ADR-0136-the-owner-confirms-each-commit-on-the-mac.md) | The owner confirms each commit on the Mac |
+| [ADR-0136](ADR-0136-the-owner-approves-each-commit-in-the-agents-permission-prompt.md) | The owner approves each commit in the agent's permission prompt |

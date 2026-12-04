@@ -176,7 +176,6 @@ def _execute_network(args, config) -> dict:
         LOGGER.debug("resolved account=%s command=%s", account.alias, args.command)
     token = safety.set_audit_role(getattr(args, "session_role", None))
     try:
-        preview_commit.confirm(args, account, dialog=config.commit_dialog)
         preview_commit.audit_before(args, account)
         network = dispatch.run_network(args, account)
         data = deadline.run(network, args.timeout)

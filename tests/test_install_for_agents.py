@@ -9,6 +9,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "INSTALL_FOR_AGENTS.md"
 PLUGIN = ROOT / "plugins" / "tgcli"
@@ -289,3 +291,104 @@ def test_plugin_hook_runs_the_shipped_script_at_session_start():
 
     assert command == 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh"'
     assert HOOK.is_file()
+
+
+PRE_TOOL_USE = PLUGIN / "hooks" / "pre-tool-use.sh"
+WORKTREE_TG = Path(sys.executable).parent / "tg"
+
+
+def bash_call(command: str) -> str:
+    return json.dumps(
+        {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        }
+    )
+
+
+def home_with_tg(tmp_path: Path, script: str | None) -> Path:
+    """A HOME whose ~/.local/bin/tg runs `script`; None means no tg at all."""
+    home = tmp_path / "home"
+    bin_dir = home / ".local" / "bin"
+    bin_dir.mkdir(parents=True)
+    if script is not None:
+        tg = bin_dir / "tg"
+        tg.write_text(f"#!/bin/sh\n{script}\n")
+        tg.chmod(0o755)
+    return home
+
+
+def run_pre_tool_use(home: Path, stdin: str, **env: str) -> str:
+    result = subprocess.run(
+        ["sh", str(PRE_TOOL_USE)],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin", **env},
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def asked_reason(out: str) -> str:
+    output = json.loads(out)["hookSpecificOutput"]
+    assert output["hookEventName"] == "PreToolUse"
+    assert output["permissionDecision"] == "ask"
+    return output["permissionDecisionReason"]
+
+
+def test_plugin_hook_asks_tg_about_every_bash_command_before_it_runs():
+    hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+    [entry] = hooks["PreToolUse"]
+    [hook] = entry["hooks"]
+
+    assert entry["matcher"] == "Bash"
+    assert hook["command"] == 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use.sh"'
+    assert PRE_TOOL_USE.is_file()
+
+
+def test_pre_tool_use_never_starts_tg_for_a_command_without_commit(tmp_path):
+    marker = tmp_path / "tg-ran"
+    home = home_with_tg(tmp_path, f"touch {marker}")
+
+    assert run_pre_tool_use(home, bash_call("tg send me hi --preview")) == ""
+    assert not marker.exists()
+
+
+def test_pre_tool_use_passes_on_what_tg_answers(tmp_path):
+    home = home_with_tg(tmp_path, f'exec "{WORKTREE_TG}" "$@"')
+
+    out = run_pre_tool_use(
+        home,
+        bash_call("tg send --commit p_unknown"),
+        TGCLI_STATE_DIR=str(tmp_path / "state"),
+        TGCLI_CONFIG=str(tmp_path / "none.toml"),
+    )
+
+    assert asked_reason(out) == (
+        "Commit a Telegram send? tg cannot show it here because"
+        " tg will refuse it: preview is already used or does not exist."
+    )
+
+
+def test_pre_tool_use_is_silent_when_tg_says_nothing(tmp_path):
+    home = home_with_tg(tmp_path, "cat > /dev/null")
+
+    assert run_pre_tool_use(home, bash_call("git merge --commit main")) == ""
+
+
+@pytest.mark.parametrize("script", [None, "echo 'usage: tg' >&2; exit 1"])
+def test_pre_tool_use_asks_without_a_preview_when_tg_cannot_answer(tmp_path, script):
+    home = home_with_tg(tmp_path, script)
+
+    reason = asked_reason(run_pre_tool_use(home, bash_call("tg send --commit p_a")))
+
+    assert "tg is missing or older than its plugin" in reason
+
+
+def test_pre_tool_use_stays_out_of_commands_that_do_not_name_tg(tmp_path):
+    home = home_with_tg(tmp_path, None)
+
+    assert run_pre_tool_use(home, bash_call("git merge --commit main")) == ""

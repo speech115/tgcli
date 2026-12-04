@@ -14,11 +14,6 @@ test_cli_mutate, test_prop_send_handshake, the clone init machine):
   result audit.
 - H3. Outside the TTL a preview is refused. A new preview carries a new
   `random_id`, so a delivered but unconfirmed send or forward can repeat.
-- H4. On a Mac that can show a dialog, a commit writes only after the owner
-  clicks its button in a native dialog rendered from the stored preview,
-  unless the owner's config sets `[commit] dialog = false`. Any other answer,
-  no answer, or a dialog that fails blocks it before the before-audit, and
-  the preview stays for a retry until its TTL.
 """
 
 from __future__ import annotations
@@ -27,7 +22,7 @@ import argparse
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from tgcli import commit_prompt, deadline, desktop, safety
+from tgcli import safety
 from tgcli.commands import (
     clone as clone_cmd,
     mutate as mutate_cmd,
@@ -261,40 +256,6 @@ async def dispatch(tg, args: argparse.Namespace, account: Account) -> dict | Non
         return None
     call = spec.commit_call if is_commit(args) else spec.preview_call
     return await call(tg, args, account)
-
-
-_NOT_CONFIRMED = {
-    "declined": "the owner declined this {kind} in the confirmation dialog",
-    "unanswered": (
-        "the owner did not answer the confirmation dialog for this {kind}"
-        f" within {desktop.CONFIRM_TIMEOUT_S} s"
-    ),
-    "failed": "the confirmation dialog for this {kind} could not be shown",
-}
-
-
-def confirm(args: argparse.Namespace, account: Account, *, dialog: bool) -> None:
-    """On the owner's Mac, ask in a native dialog before a commit writes.
-
-    The dialog shows the stored preview, so nothing typed at commit time
-    changes what the owner approves. Its wait is not counted against
-    `--timeout`.
-    """
-    spec = spec_for(args)
-    if spec is None or not is_commit(args):
-        return
-    if not dialog or not desktop.dialog_available():
-        return
-    prompt = commit_prompt.render(args.preview_payload, account.alias)
-    with deadline.paused():
-        answer = desktop.confirm(prompt.title, prompt.message, prompt.button)
-    if answer == "confirmed":
-        return
-    reason = _NOT_CONFIRMED[answer].format(kind=spec.kind.replace("-", " "))
-    raise PolicyError(
-        f"{reason}; nothing reached Telegram. The preview stays valid until it"
-        " expires; commit it again only if the owner asks"
-    )
 
 
 def audit_before(args: argparse.Namespace, account: Account) -> None:

@@ -80,19 +80,24 @@ Send, edit, delete, forward and `clone init` are two steps: `--preview`
 returns a single-use `preview_id` valid for five minutes, and `--commit ID`
 sends exactly that; any other flag beside `--commit` is a usage error.
 
-- If the owner named the chat and the text, preview and commit without
-  asking again in chat. If you chose the chat, the wording or the file,
-  show the preview and ask before the commit.
-- On a Mac the commit first shows the owner a dialog with the action, chat,
-  account and text, and writes only if they click its button. It waits up
-  to 110 s, so give the commit a tool timeout of at least 3 minutes. Exit 2
-  "declined" or "did not answer" means nothing was sent: stop, and commit
-  again only if the owner asks. Never answer the dialog or turn it off
-  yourself.
+- If you chose the chat, the wording or the file, show the preview and ask
+  in chat before the commit.
+- Claude Code with tg's hook (the tgcli plugin, or a `PreToolUse` hook that
+  runs `tg hook claude-code` in `~/.claude/settings.json`): the owner
+  approves each commit in the permission prompt, which shows the stored
+  preview's chat, account and text. If the owner named the chat and the
+  text, do not ask again in chat. Run each commit as its own Bash call with
+  the literal id, `tg --json send --commit p_...`: no shell variable, no
+  preview and commit chained in one command, or the prompt cannot show the
+  message. If the owner denies it, nothing ran: stop, and commit again only
+  if they ask.
+- Without the hook (Codex, other hosts, or a Claude Code where you cannot
+  find it), show the preview's chat and text and commit only after the
+  owner approves in chat.
 - Make one preview. If the commit exits 1, rerun the same `--commit ID`;
   never make a second preview. A send or forward retry carries the same
-  `random_id`, so it cannot duplicate. On a Mac the rerun asks the owner
-  again.
+  `random_id`, so it cannot duplicate. With the hook the rerun asks the
+  owner again.
 - A forward commit exits 2 if the message was edited since its preview:
   preview again and show the new content. A retry after exit 1 skips this
   check and only re-asks Telegram, so it never forwards twice.

@@ -48,24 +48,6 @@ def armed(seconds: float | None):
         signal.signal(signal.SIGALRM, previous)
 
 
-@contextlib.contextmanager
-def paused():
-    """Stop the `armed` clock while a person answers a dialog.
-
-    The deadline bounds tgcli's own work; a dialog bounds the person's wait
-    with its own timeout.
-    """
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
-    remaining, _ = signal.setitimer(signal.ITIMER_REAL, 0)
-    try:
-        yield
-    finally:
-        if remaining:
-            signal.setitimer(signal.ITIMER_REAL, remaining)
-
-
 class _Expired(Exception):
     """The `--timeout` deadline ran out inside `run`.
 

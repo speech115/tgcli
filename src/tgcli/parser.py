@@ -178,6 +178,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     archive_arguments.add_to(sub, global_flags)
 
+    p_hook = sub.add_parser(
+        "hook", help="Answer an agent host's hook call", parents=[global_flags]
+    )
+    hook_sub = p_hook.add_subparsers(dest="hook_command", required=True)
+    hook_sub.add_parser(
+        "claude-code",
+        help=(
+            "Claude Code PreToolUse hook for Bash: ask the owner to approve "
+            "each commit, showing its stored preview (JSON on stdin)"
+        ),
+        parents=[global_flags],
+    )
+
     p_read = sub.add_parser(
         "read", help="Read recent messages from a dialog", parents=[global_flags]
     )

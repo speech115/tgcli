@@ -283,18 +283,6 @@ def state_dir_env(request, tmp_path, monkeypatch):
     monkeypatch.setenv("TGCLI_CONFIG", str(tmp_path / "no-config.toml"))
 
 
-@pytest.fixture(autouse=True)
-def no_native_dialogs(monkeypatch):
-    """No test opens a real dialog on the owner's Mac.
-
-    Every test runs as on Linux, where no dialog is available, unless it
-    patches `dialog_available` back on and fakes `osascript` itself.
-    """
-    from tgcli import desktop
-
-    monkeypatch.setattr(desktop, "dialog_available", lambda: False)
-
-
 class PaceClock:
     """Fake time for every `pace.Pace`: a wait advances it instead of sleeping."""
 
