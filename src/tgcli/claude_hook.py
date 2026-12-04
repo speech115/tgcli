@@ -41,11 +41,11 @@ HANDSHAKE_KINDS = {
     "clone init": "clone-init",
 }
 WHAT = {
-    "send": "send",
-    "edit": "edit",
-    "delete": "delete",
-    "forward": "forward",
-    "clone init": "chat copy",
+    "send": "отправить сообщение",
+    "edit": "изменить сообщение",
+    "delete": "удалить сообщение",
+    "forward": "переслать сообщение",
+    "clone init": "создать копию чата",
 }
 
 _PREVIEW_ID = re.compile(r"p_[A-Za-z0-9_-]+")
@@ -132,8 +132,8 @@ def decide(raw: str) -> str | None:
         reason = _reason(command)
     except Exception as err:
         reason = (
-            "This looks like a Telegram commit, but tg could not check it"
-            f" ({type(err).__name__}), so it cannot show what it writes."
+            "Похоже на запись в Telegram, но tg не смог её проверить"
+            f" ({type(err).__name__}), поэтому текст не показан."
         )
     if reason is None:
         return None
@@ -169,7 +169,7 @@ def _reason(command: str) -> str | None:
             findings.append(finding)
     if not findings:
         return None
-    return "\n\n".join(_describe(finding) for finding in findings)
+    return " ‖ ".join(_describe(finding) for finding in findings)
 
 
 def scan(command: str, depth: int = 0) -> list[Finding]:
@@ -355,14 +355,14 @@ def _names_tg(text: str) -> bool:
 def _describe(finding: Finding) -> str:
     if isinstance(finding, Unreadable):
         return (
-            "This looks like a Telegram commit, but tg cannot read the command,"
-            " so it cannot show what it writes."
+            "Похоже на запись в Telegram, но tg не разобрал команду,"
+            " поэтому текст не показан."
         )
     what = WHAT[finding.command]
     if not _PREVIEW_ID.fullmatch(finding.preview_id):
-        return _unshown(what, "its preview id is not written out as a literal p_ id")
+        return _unshown(what, "id превью передан не буквально, а через переменную")
     if any(("$" in value or "`" in value) for value in finding.env.values()):
-        return _unshown(what, "its TGCLI_ settings are shell expressions")
+        return _unshown(what, "настройки TGCLI_ заданы выражениями шелла")
     from tgcli import commit_prompt, safety
     from tgcli.errors import PolicyError
 
@@ -372,14 +372,14 @@ def _describe(finding: Finding) -> str:
                 finding.preview_id, expected_kind=HANDSHAKE_KINDS[finding.command]
             )
         except PolicyError as err:
-            return _unshown(what, f"tg will refuse it: {err}")
+            return _unshown(what, f"tg откажет: {err}")
         account = _account(finding.account)
-    prompt = commit_prompt.render(payload, account)
-    return f"{prompt.title}\n{prompt.message}"
+        default = _default_account()
+    return commit_prompt.render(payload, account, default).line()
 
 
 def _unshown(what: str, why: str) -> str:
-    return f"Commit a Telegram {what}? tg cannot show it here because {why}."
+    return f"Telegram: {what}? Текст здесь не показать: {why}."
 
 
 def _account(flag: str | None) -> str:
@@ -392,6 +392,17 @@ def _account(flag: str | None) -> str:
         return resolve_account(load_config(), flag).alias
     except (TgcliError, OSError):
         return "?"
+
+
+def _default_account() -> str | None:
+    """The config's default account: the card names any other one."""
+    from tgcli.config import load_config
+    from tgcli.errors import TgcliError
+
+    try:
+        return load_config().default_account
+    except (TgcliError, OSError):
+        return None
 
 
 @contextlib.contextmanager

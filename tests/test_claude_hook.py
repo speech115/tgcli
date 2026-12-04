@@ -32,7 +32,7 @@ SEND = {
     "file": None,
     "to": {"id": 7091037467, "name": "Saved Messages"},
 }
-SEND_CARD = "Send this message?\nTo: Saved Messages\nAccount: main\n\nтест"
+SEND_CARD = "Отправить в Telegram? Кому: Избранное · «тест»"
 
 
 @pytest.fixture(autouse=True)
@@ -143,9 +143,8 @@ def test_each_commit_in_one_command_gets_its_own_block(monkeypatch, capsys):
     reason = asked(monkeypatch, capsys, command)
 
     assert reason == (
-        f"{SEND_CARD}\n\n"
-        "Delete this message for everyone?\n"
-        "Chat: Chan\nAccount: main\n\n(a message without text)"
+        f"{SEND_CARD} ‖ "
+        "Удалить сообщение у всех в Telegram? Чат: Chan · сообщение без текста"
     )
 
 
@@ -164,11 +163,8 @@ def test_clone_init_is_asked_with_what_it_creates(monkeypatch, capsys):
     )
 
     assert reason == (
-        "Create a copy of this chat?\n"
-        "Source: News (channel)\n"
-        "Account: main\n"
-        "Creates 2 new Telegram chats on this account\n"
-        "About 1200 messages to copy"
+        "Создать копию чата в Telegram? Источник: News (канал)"
+        " · новых чатов в Telegram: 2 · примерно 1200 сообщений"
     )
 
 
@@ -186,7 +182,7 @@ def test_typed_tgcli_variables_point_at_the_commits_state_and_account(
 
     reason = asked(monkeypatch, capsys, command)
 
-    assert reason == SEND_CARD.replace("Account: main", "Account: work")
+    assert reason == f"{SEND_CARD} · аккаунт work"
     assert os.environ["TGCLI_STATE_DIR"] == str(tmp_path / "state")
     assert "TGCLI_ACCOUNT" not in os.environ
 
@@ -196,7 +192,7 @@ def test_an_account_tg_cannot_resolve_is_not_echoed(monkeypatch, capsys):
 
     reason = asked(monkeypatch, capsys, command)
 
-    assert reason == SEND_CARD.replace("Account: main", "Account: ?")
+    assert reason == f"{SEND_CARD} · аккаунт ?"
 
 
 @pytest.mark.parametrize(
@@ -205,27 +201,27 @@ def test_an_account_tg_cannot_resolve_is_not_echoed(monkeypatch, capsys):
         (
             "P=$(tg send me hi --preview --json | jq -r .preview_id)"
             ' && tg send --commit "$P"',
-            "its preview id is not written out as a literal p_ id",
+            "id превью передан не буквально, а через переменную",
         ),
         (
             "tg send --commit $(cat /tmp/id)",
-            "its preview id is not written out as a literal p_ id",
+            "id превью передан не буквально, а через переменную",
         ),
         (
             "xargs -I{} tg send --commit {} < ids.txt",
-            "its preview id is not written out as a literal p_ id",
+            "id превью передан не буквально, а через переменную",
         ),
         (
             "for p in $IDS; do tg send --commit $p; done",
-            "its preview id is not written out as a literal p_ id",
+            "id превью передан не буквально, а через переменную",
         ),
         (
             "tg send --commit p_unknown",
-            "tg will refuse it: preview is already used or does not exist",
+            "tg откажет: preview is already used or does not exist",
         ),
         (
             'TGCLI_STATE_DIR="$HOME/x" tg send --commit p_unknown',
-            "its TGCLI_ settings are shell expressions",
+            "настройки TGCLI_ заданы выражениями шелла",
         ),
     ],
 )
@@ -234,7 +230,7 @@ def test_a_commit_whose_preview_cannot_be_shown_is_still_asked(
 ):
     reason = asked(monkeypatch, capsys, command)
 
-    assert reason == f"Commit a Telegram send? tg cannot show it here because {why}."
+    assert reason == f"Telegram: отправить сообщение? Текст здесь не показать: {why}."
 
 
 def test_an_expired_preview_is_asked_with_the_reason(monkeypatch, capsys):
@@ -243,8 +239,8 @@ def test_an_expired_preview_is_asked_with_the_reason(monkeypatch, capsys):
     reason = asked(monkeypatch, capsys, f"tg send --commit {old}")
 
     assert reason == (
-        "Commit a Telegram send? tg cannot show it here because"
-        " tg will refuse it: preview has expired."
+        "Telegram: отправить сообщение? Текст здесь не показать:"
+        " tg откажет: preview has expired."
     )
 
 
@@ -252,8 +248,8 @@ def test_a_preview_of_another_kind_is_asked_with_the_reason(monkeypatch, capsys)
     reason = asked(monkeypatch, capsys, f"tg delete --commit {preview()}")
 
     assert reason == (
-        "Commit a Telegram delete? tg cannot show it here because"
-        " tg will refuse it: preview does not match delete."
+        "Telegram: удалить сообщение? Текст здесь не показать:"
+        " tg откажет: preview does not match delete."
     )
 
 
@@ -269,8 +265,8 @@ def test_a_commit_tg_cannot_read_is_still_asked(monkeypatch, capsys, command):
     reason = asked(monkeypatch, capsys, command)
 
     assert reason == (
-        "This looks like a Telegram commit, but tg cannot read the command,"
-        " so it cannot show what it writes."
+        "Похоже на запись в Telegram, но tg не разобрал команду,"
+        " поэтому текст не показан."
     )
 
 
@@ -281,8 +277,8 @@ def test_a_failure_while_checking_a_commit_still_asks(monkeypatch, capsys, tmp_p
     reason = asked(monkeypatch, capsys, "tg send --commit p_abc")
 
     assert reason == (
-        "This looks like a Telegram commit, but tg could not check it"
-        " (NotADirectoryError), so it cannot show what it writes."
+        "Похоже на запись в Telegram, но tg не смог её проверить"
+        " (NotADirectoryError), поэтому текст не показан."
     )
 
 

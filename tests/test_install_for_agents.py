@@ -368,8 +368,8 @@ def test_pre_tool_use_passes_on_what_tg_answers(tmp_path):
     )
 
     assert asked_reason(out) == (
-        "Commit a Telegram send? tg cannot show it here because"
-        " tg will refuse it: preview is already used or does not exist."
+        "Telegram: отправить сообщение? Текст здесь не показать:"
+        " tg откажет: preview is already used or does not exist."
     )
 
 
@@ -385,7 +385,7 @@ def test_pre_tool_use_asks_without_a_preview_when_tg_cannot_answer(tmp_path, scr
 
     reason = asked_reason(run_pre_tool_use(home, bash_call("tg send --commit p_a")))
 
-    assert "tg is missing or older than its plugin" in reason
+    assert "tg нет или он старше плагина" in reason
 
 
 def test_pre_tool_use_stays_out_of_commands_that_do_not_name_tg(tmp_path):

@@ -1,9 +1,9 @@
 """What the owner reads before each kind of commit, rendered from its preview."""
 
-from tgcli.commit_prompt import MAX_CHARS, MAX_LINES, MAX_PATH, Prompt, render
+from tgcli.commit_prompt import MAX_CHARS, MAX_PATH, Prompt, render
 
 
-def test_send_names_the_chat_account_options_and_text():
+def test_send_to_saved_messages_is_one_russian_line_without_the_default_account():
     payload = {
         "kind": "send",
         "chat": "me",
@@ -15,17 +15,19 @@ def test_send_names_the_chat_account_options_and_text():
         "to": {"id": 7091037467, "name": "Saved Messages"},
     }
 
-    assert render(payload, "main") == Prompt(
-        title="Send this message?",
-        message=(
-            "To: Saved Messages\n"
-            "Account: main\n"
-            "In reply to message 12\n"
-            "Without a notification\n"
-            "\n"
-            "тест"
-        ),
+    prompt = render(payload, "main", "main")
+
+    assert prompt == Prompt(
+        title="Отправить в Telegram?",
+        message="Кому: Избранное · ответ на сообщение 12 · без звука · «тест»",
     )
+    assert "\n" not in prompt.line()
+
+
+def test_an_account_other_than_the_default_is_named():
+    payload = {"kind": "send", "chat": "@bob", "text": "hi", "to": {"name": "Bob"}}
+
+    assert render(payload, "work", "main").message == "Кому: Bob · «hi» · аккаунт work"
 
 
 def test_send_of_a_file_names_the_file_and_its_size(monkeypatch, tmp_path):
@@ -39,9 +41,9 @@ def test_send_of_a_file_names_the_file_and_its_size(monkeypatch, tmp_path):
         "to": {"id": 7, "name": "Alice"},
     }
 
-    assert render(payload, "main") == Prompt(
-        title="Send this file?",
-        message="To: Alice\nAccount: main\nFile: ~/Desktop/report.pdf (2.3 MB)",
+    assert render(payload, "main", "main") == Prompt(
+        title="Отправить файл в Telegram?",
+        message="Кому: Alice · файл ~/Desktop/report.pdf (2.3 МБ)",
     )
 
 
@@ -49,15 +51,15 @@ def test_a_long_file_path_keeps_its_end():
     path = "/srv/" + "deep/" * 40 + "report.pdf"
     payload = {"kind": "send", "chat": "@alice", "text": "", "file": path}
 
-    [file_line] = [
-        line
-        for line in render(payload, "main").message.splitlines()
-        if line.startswith("File: ")
+    [file_part] = [
+        part
+        for part in render(payload, "main", "main").message.split(" · ")
+        if part.startswith("файл ")
     ]
 
-    assert file_line.startswith("File: …")
-    assert file_line.endswith("/deep/report.pdf")
-    assert len(file_line) == len("File: ") + MAX_PATH
+    assert file_part.startswith("файл …")
+    assert file_part.endswith("/deep/report.pdf")
+    assert len(file_part) == len("файл ") + MAX_PATH
 
 
 def test_edit_shows_the_text_before_and_after():
@@ -70,21 +72,26 @@ def test_edit_shows_the_text_before_and_after():
         "text": "Meet at 6",
     }
 
-    assert render(payload, "work") == Prompt(
-        title="Edit your message?",
-        message=(
-            "Chat: Chan\nAccount: work\n\nBefore:\nMeet at 5\n\nAfter:\nMeet at 6"
-        ),
+    assert render(payload, "main", "main") == Prompt(
+        title="Изменить сообщение в Telegram?",
+        message="Чат: Chan · было «Meet at 5» → станет «Meet at 6»",
     )
 
 
 def test_delete_shows_the_message_that_goes_away():
-    payload = {"kind": "delete", "chat": "@chan", "chat_name": "Chan", "text": ""}
+    with_text = {
+        "kind": "delete",
+        "chat": "me",
+        "chat_name": "Saved Messages",
+        "text": "тест",
+    }
+    without = {"kind": "delete", "chat": "@chan", "chat_name": "Chan", "text": ""}
 
-    assert render(payload, "main") == Prompt(
-        title="Delete this message for everyone?",
-        message="Chat: Chan\nAccount: main\n\n(a message without text)",
+    assert render(with_text, "main", "main") == Prompt(
+        title="Удалить сообщение у всех в Telegram?",
+        message="Чат: Избранное · «тест»",
     )
+    assert render(without, "main", "main").message == "Чат: Chan · сообщение без текста"
 
 
 def test_forward_shows_where_from_where_to_and_how():
@@ -100,16 +107,11 @@ def test_forward_shows_where_from_where_to_and_how():
         "media_kind": "document",
     }
 
-    assert render(payload, "main") == Prompt(
-        title="Forward this message?",
+    assert render(payload, "main", "main") == Prompt(
+        title="Переслать сообщение в Telegram?",
         message=(
-            "From: Chan\n"
-            "To: Alice\n"
-            "Account: main\n"
-            'Without the "Forwarded from" header\n'
-            "Attachment: document\n"
-            "\n"
-            "Q3 report"
+            "Откуда: Chan · куда: Alice · без подписи «Переслано от»"
+            " · вложение: document · «Q3 report»"
         ),
     )
 
@@ -126,13 +128,11 @@ def test_clone_init_says_what_it_creates():
         "peers_to_create": 2,
     }
 
-    assert render(payload, "main") == Prompt(
-        title="Create a copy of this chat?",
+    assert render(payload, "main", "main") == Prompt(
+        title="Создать копию чата в Telegram?",
         message=(
-            "Source: News (channel)\n"
-            "Account: main\n"
-            "Creates 2 new Telegram chats on this account\n"
-            "About 1200 messages to copy"
+            "Источник: News (канал) · новых чатов в Telegram: 2"
+            " · примерно 1200 сообщений"
         ),
     )
 
@@ -140,34 +140,35 @@ def test_clone_init_says_what_it_creates():
 def test_an_unknown_kind_still_names_its_action_chat_and_text():
     payload = {"kind": "pin", "chat": "@chan", "text": "pinned words"}
 
-    assert render(payload, "main") == Prompt(
-        title="Allow this Telegram write?",
-        message="Action: pin\nChat: @chan\nAccount: main\n\npinned words",
+    assert render(payload, "main", "main") == Prompt(
+        title="Разрешить запись в Telegram?",
+        message="Действие: pin · чат: @chan · «pinned words»",
     )
 
 
 def test_an_older_preview_without_names_falls_back_to_the_chat_reference():
-    edit = render({"kind": "edit", "chat": "me", "old_text": "a", "text": "b"}, "x")
-    send = render({"kind": "send", "chat": "@bob", "text": "hi"}, "x")
+    edit = render(
+        {"kind": "edit", "chat": "@x", "old_text": "a", "text": "b"}, "m", "m"
+    )
+    send = render({"kind": "send", "chat": "@bob", "text": "hi"}, "m", "m")
 
-    assert edit.message.startswith("Chat: me\n")
-    assert send.message.startswith("To: @bob\n")
+    assert edit.message.startswith("Чат: @x · ")
+    assert send.message.startswith("Кому: @bob · ")
 
 
-def test_hidden_characters_show_and_long_text_is_cut_where_it_says_so():
-    lines = "\n".join(f"line {n}" for n in range(MAX_LINES + 5))
+def test_hidden_characters_show_and_long_text_is_cut_on_one_line():
     payload = {
         "kind": "send",
         "chat": "@eve",
-        "text": "pay‮evil​" + "\n" + lines + "x" * (2 * MAX_CHARS),
+        "text": "pay‮evil​\nline two\n" + "x" * (2 * MAX_CHARS),
         "to": {"id": 1, "name": "Eve‮\nAdmin"},
     }
 
-    message = render(payload, "main").message
+    message = render(payload, "main", "main").message
 
-    assert message.startswith("To: Eve\\u202e Admin\nAccount: main\n\n")
-    assert "pay\\u202eevil\\u200b" in message
-    assert f"line {MAX_LINES - 2}" in message
-    assert f"line {MAX_LINES - 1}" not in message
-    assert message.endswith("more characters not shown)")
+    assert message.startswith(
+        "Кому: Eve\\u202e Admin · «pay\\u202eevil\\u200b ↵ line two ↵ x"
+    )
+    assert message.endswith(" символов)")
+    assert "\n" not in message
     assert "‮" not in message and "​" not in message

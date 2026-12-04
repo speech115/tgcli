@@ -10,6 +10,6 @@ if command -v tg >/dev/null 2>&1 &&
   exit 0
 fi
 if printf '%s' "$input" | grep -Eq '(^|[^[:alnum:]_.-])tg([^[:alnum:]_.-]|$)'; then
-  printf '%s\n' '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": "This looks like a Telegram commit, but tg could not check it (tg is missing or older than its plugin), so it cannot show what it writes."}}'
+  printf '%s\n' '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": "Похоже на запись в Telegram, но tg не смог её проверить (tg нет или он старше плагина), поэтому текст не показан."}}'
 fi
 exit 0
