@@ -239,3 +239,26 @@ def test_doctor_connect_checks_the_held_session_instead_of_its_own_lock(
     assert report["checks"]["lock_free"] is True
     assert report["checks"]["authorized"] is True
     assert report["user"]["id"] == 7
+
+
+def test_tg_mcp_command_and_untrusted_contract_surface():
+    """External connector (tg-mcp) relies on these tg-serve commands and fencing API."""
+    from tgcli.mcp import untrusted
+    from tgcli.registry import COMMANDS
+
+    required_commands = {
+        "dialogs",
+        "read",
+        "search",
+        "message",
+        "info",
+        "resolve",
+        "send",
+        "run",
+    }
+    assert required_commands <= set(COMMANDS)
+    wrapped, report = untrusted.wrap({"text": "hello"}, "0123456789ab")
+    assert wrapped["text"].startswith(untrusted.OPEN.format(nonce="0123456789ab"))
+    assert wrapped["text"].endswith(untrusted.CLOSE.format(nonce="0123456789ab"))
+    assert callable(untrusted.neutralize)
+    assert {"nonce", "wrapped", "neutralized", "signals"} <= set(vars(report))

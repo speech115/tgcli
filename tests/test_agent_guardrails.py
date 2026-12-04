@@ -39,6 +39,7 @@ def test_agent_settings_make_sessions_readonly_and_wire_the_hook():
         for hook in entry["hooks"]
     ]
     assert any("guard_session_files.py" in command for command in bash_hooks)
+    assert not any("pyright" in name for name in settings.get("enabledPlugins", {}))
 
 
 @pytest.mark.parametrize(

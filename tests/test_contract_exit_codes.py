@@ -8,9 +8,12 @@ drift caught in a login review is the motivating case).
 from __future__ import annotations
 
 import json
+import tomllib
+from pathlib import Path
 
 import pytest
 
+from tgcli import __version__
 from tgcli.cli import main
 from tgcli.errors import (
     ConfigError,
@@ -88,3 +91,9 @@ def test_readonly_mutation_is_exit_2(env, capsys):
     captured = capsys.readouterr()
     assert captured.out == captured.err
     assert _stdout_error(captured.out) == _error_code(captured.err) == "BLOCKED"
+
+
+def test_package_version_matches_pyproject():
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    declared = tomllib.loads(pyproject.read_text())["project"]["version"]
+    assert __version__ == declared
