@@ -168,6 +168,7 @@ Config lives at `~/.config/tgcli/config.toml`:
 | `accounts.<alias>.api_hash` | yes | Telegram API hash (string) from my.telegram.org. |
 | `accounts.<alias>.session` | no | Session file base name under `~/.local/state/tgcli/sessions/`. Defaults to the alias. |
 | `archive.root` | no | Archive store root. Defaults to `~/.local/state/tgcli/archive/`. |
+| `commit.dialog` | no | `false` lets a `--commit` on a Mac write without first asking the owner in a native dialog. Defaults to `true`; only the owner changes it ([ADR-0136](decisions/ADR-0136-the-owner-confirms-each-commit-on-the-mac.md)). |
 
 Sessions, locks, previews, the audit log, and cache live under `~/.local/state/tgcli/` (mode `0700`). Account selection order is `--account` > `TGCLI_ACCOUNT` > `default_account`.
 
@@ -185,6 +186,7 @@ tg --json send --commit p_9f3a
 
 - After a failed commit, retry the same preview id; never make a second preview. A `send` or `forward` carries its stored `random_id`, so the retry confirms the first dispatch instead of duplicating it.
 - `--readonly`, `TGCLI_READONLY=1` and `TGCLI_NO_SEND=1` block mutations with exit 2 before any request. `clone sync` and `tg run --write` mint no preview but are gated the same way.
+- On a Mac with `osascript`, each `--commit` first shows the owner a native dialog rendered from the stored preview and writes only after they click its button; anything else exits 2 and keeps the preview ([ADR-0136](decisions/ADR-0136-the-owner-confirms-each-commit-on-the-mac.md)).
 - Every committed mutation is in the audit log.
 
 ## Operations
