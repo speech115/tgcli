@@ -29,21 +29,21 @@ Works with Claude Code, Codex, Gemini CLI and Antigravity on macOS and Linux.
 Paste this into your AI agent. It does the rest; you only log in to Telegram on a page it opens.
 
 ```text
-Установи tgcli для Telegram по инструкции
+Install tgcli for Telegram by following
 https://github.com/speech115/tgcli/blob/main/INSTALL_FOR_AGENTS.md
-и подключи мой аккаунт
+and connect my account
 ```
 
-<sub>In English: “Install tgcli for Telegram by following https://github.com/speech115/tgcli/blob/main/INSTALL_FOR_AGENTS.md and connect my account”. Paste the same line again to update or repair it.</sub>
+<sub>Paste the same line again to update or repair it. Your agent understands it in any language.</sub>
 
 ## What you can ask
 
-- Что у меня непрочитанного в Telegram?
-- Кто ждёт моего ответа?
-- Найди сообщения про счёт за октябрь
-- Перескажи, что писали в канале за неделю
-- Скачай видео из этого поста
-- Напиши Маше, что я опоздаю на 10 минут
+- What's unread in my Telegram?
+- Who is waiting for my reply?
+- Find the messages about the October invoice
+- Summarize what the channel posted this week
+- Download the video from this post
+- Tell Masha I'll be 10 minutes late
 
 ## How it works
 
@@ -85,7 +85,7 @@ tgcli does not log out your other devices. It has no command that ends sessions.
 <summary><b>The agent refuses, or says it has no access to Telegram</b></summary>
 
 - Start a new chat. Agents read their instructions and skills when a chat starts.
-- Add «через tg» ("use tg") to the request.
+- Add "use tg" to the request.
 - Codex: restart it after the install, so that it loads the rule that lets `tg` reach Telegram. If it asks, approve running `tg` outside the sandbox.
 - Antigravity: its sandbox has no internet. When it asks, approve running `tg` outside the sandbox.
 - Still stuck: paste the install line again. The guide checks every step and repairs what is missing.
