@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest something tg or your agent should be able to do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do?
+      description: Describe the task in your own words, for example what you would ask your agent.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What happens today
+      description: How you do it now, or where tg falls short.
+  - type: textarea
+    id: idea
+    attributes:
+      label: Idea
+      description: Optional. A command, flag or output you have in mind.

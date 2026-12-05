@@ -6,8 +6,9 @@ privately first.
 
 ## Supported versions
 
-Only `main` is supported. Fixes land on `main`; there are no releases or
-backports.
+Only the [latest release](https://github.com/speech115/tgcli/releases/latest)
+and `main` are supported. Fixes land on `main` and ship in the next release;
+there are no backports.
 
 ## Reporting a vulnerability
 
