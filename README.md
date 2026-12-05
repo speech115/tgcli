@@ -1,21 +1,28 @@
+<div align="center">
+
+<img src="docs/assets/logo.svg" width="96" height="96" alt="tgcli logo">
+
+# tgcli
+
+**Your AI agent reads and answers your Telegram.<br>Nothing is sent until you say yes.**
+
+Works with Claude Code, Codex, Gemini CLI and Antigravity on macOS and Linux.
+
+[![Latest release](https://img.shields.io/github/v/release/speech115/tgcli?label=release&color=2aabee)](https://github.com/speech115/tgcli/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/speech115/tgcli/ci.yml?branch=main&label=CI)](https://github.com/speech115/tgcli/actions/workflows/ci.yml)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776ab?logo=python&logoColor=white)](pyproject.toml)
+[![macOS | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-555)](#install)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+[Install](#install) · [What you can ask](#what-you-can-ask) · [How it works](#how-it-works) · [Safety](#safe-by-design) · [FAQ](#faq) · [Releases](https://github.com/speech115/tgcli/releases)
+
+</div>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-chat-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-chat-light.svg">
   <img alt="You ask your AI agent who is waiting for your reply in Telegram. It lists three chats, drafts an answer to Masha, and waits for you to press Send." src="docs/assets/readme-chat-light.svg" width="100%">
 </picture>
-
-<div align="center">
-
-# tgcli
-
-**Your AI agent reads and answers your Telegram. Nothing is sent until you say yes.**
-
-Works with Claude Code, Codex, Antigravity and Gemini CLI on macOS and Linux.
-
-[![release](https://img.shields.io/github/v/release/speech115/tgcli?color=2aabee)](https://github.com/speech115/tgcli/releases/latest)
-[![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-
-</div>
 
 ## Install
 
@@ -37,6 +44,18 @@ https://github.com/speech115/tgcli/blob/main/INSTALL_FOR_AGENTS.md
 - Перескажи, что писали в канале за неделю
 - Скачай видео из этого поста
 - Напиши Маше, что я опоздаю на 10 минут
+
+## How it works
+
+1. **You ask** your agent in plain words, in any language.
+2. **The agent runs `tg`**, a small command that talks to Telegram from your computer. Reading, searching and downloading happen right away.
+3. **You approve every write.** To send, edit, delete or forward, the agent first shows you a preview with the exact text and chat. Nothing reaches Telegram until you say yes.
+
+| Read | Find | Write, with your yes |
+|---|---|---|
+| Unread chats, who waits for a reply, channel digests | Messages, files and links in one chat or everywhere | Send, reply, edit, delete and forward messages |
+| Voice messages as text | An offline archive you can search without Telegram | Copy a channel or group into a new one |
+| Photos, videos and stories to disk | Whole chats exported to JSON | Every step shown before it happens |
 
 ## Safe by design
 
@@ -82,6 +101,17 @@ That project is archived, and tgcli replaces it. Paste the install line. The age
 
 ## For developers
 
-The `tg` command, flags (`tg COMMAND --help`), and development rules: [AGENTS.md](AGENTS.md). Agents start with [SKILL.md](SKILL.md).
+`tg` is a stateless command line tool: it opens the session, does one thing, prints JSON with `--json`, and exits with a meaningful code.
 
-Third-party tool, not affiliated with Telegram. [MIT](LICENSE) © speech115.
+```sh
+tg --json dialogs --unread-only --limit 20
+tg --json search --all "October invoice"
+tg --json send @masha "At 7, see you!" --preview   # returns a preview_id
+tg --json send --commit PREVIEW_ID                  # only after the owner's yes
+```
+
+- Every command and flag: `tg COMMAND --help`. The agent guide with the full command table: [SKILL.md](SKILL.md).
+- Development rules and the check script: [AGENTS.md](AGENTS.md), [CONTRIBUTING.md](CONTRIBUTING.md).
+- What changed: [Releases](https://github.com/speech115/tgcli/releases). Security reports: [SECURITY.md](SECURITY.md).
+
+<sub>Third-party tool, not affiliated with Telegram. [MIT](LICENSE) © speech115.</sub>

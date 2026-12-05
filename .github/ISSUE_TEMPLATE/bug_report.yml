@@ -1,0 +1,50 @@
+name: Bug report
+description: Something in tg does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **Never paste** session files, `api_id` / `api_hash`, login codes, phone numbers or real message text. Replace them with placeholders.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `tg --version`.
+      placeholder: "6.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options: [macOS (Apple Silicon), macOS (Intel), Linux, Other]
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      options: [Claude Code, Codex, Gemini CLI, Antigravity, None (terminal), Other]
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The exact `tg` command, with private values replaced.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: The output and the exit code. `tg -v ...` adds diagnostics on stderr.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
