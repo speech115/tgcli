@@ -8,9 +8,7 @@ Imports stay local to each handler so offline commands never import Telethon.
 
 from __future__ import annotations
 
-import os
-
-from tgcli import deadline, loop, output, safety
+from tgcli import deadline, env, loop, output, safety
 from tgcli.errors import PolicyError
 
 
@@ -81,7 +79,7 @@ def accounts_login(args, config) -> dict:
 def setup(args) -> dict:
     from tgcli.commands import setup as setup_cmd
 
-    requested = args.alias or args.account or os.environ.get("TGCLI_ACCOUNT")
+    requested = args.alias or args.account or env.get("TGCLI_ACCOUNT")
     args.account = setup_cmd.resolve_alias(requested)
     return deadline.run(
         setup_cmd.run(

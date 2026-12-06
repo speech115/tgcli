@@ -23,9 +23,10 @@ import os
 import socket
 import sys
 import time
-from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
+from tgcli import env
 from tgcli.config import Account, load_config, resolve_account, validate_role_name
 from tgcli.state_paths import ensure_state_dir, state_dir
 
@@ -52,7 +53,7 @@ SHARED_ENV = ("TGCLI_CONFIG", "TGCLI_STATE_DIR")
 
 def idle_seconds() -> int:
     """How long a keeper stays without requests; 0 means no keeper at all."""
-    raw = os.environ.get("TGCLI_KEEP", "").strip()
+    raw = (env.get("TGCLI_KEEP") or "").strip()
     if not raw:
         return DEFAULT_IDLE_SECONDS
     try:
@@ -74,6 +75,10 @@ def lock_path(name: str) -> Path:
     return state_dir() / "keep" / f"{name}.lock"
 
 
+def listen_lock_path(name: str) -> Path:
+    return state_dir() / "keep" / f"{name}.listen"
+
+
 def release_path(name: str) -> Path:
     """A file whose presence tells the keeper to go; it looks once a second."""
     return state_dir() / "keep" / f"{name}.release"
@@ -93,7 +98,7 @@ def fingerprint() -> str:
 
 
 def tgcli_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k.startswith("TGCLI_")}
+    return env.tgcli_env()
 
 
 def _flock_held(path: Path) -> bool:
@@ -116,6 +121,11 @@ def _flock_held(path: Path) -> bool:
 def alive(name: str) -> bool:
     """True while a keeper process holds this session."""
     return _flock_held(lock_path(name))
+
+
+def listener_alive(name: str) -> bool:
+    """True while a live push listener holds this session with updates enabled."""
+    return _flock_held(listen_lock_path(name))
 
 
 def _session_busy(session: str, role: str | None) -> bool:
@@ -185,8 +195,7 @@ def _dismiss(name: str) -> None:
         release_path(name).touch()
 
 
-@dataclass(frozen=True)
-class Target:
+class Target(NamedTuple):
     """What `tg` needs from argv before it hands a kept command over."""
 
     account: str | None

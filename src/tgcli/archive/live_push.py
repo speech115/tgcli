@@ -35,12 +35,46 @@ _DIRECT_PRIVATE = (
     types.UpdateNewMessage,
     types.UpdateEditMessage,
     types.UpdateDeleteMessages,
+    types.UpdateShortMessage,
+    types.UpdateShortChatMessage,
+    types.UpdateReadHistoryInbox,
 )
 _DIRECT_CHANNEL = (
     types.UpdateNewChannelMessage,
     types.UpdateEditChannelMessage,
     types.UpdateDeleteChannelMessages,
+    types.UpdateReadChannelInbox,
 )
+
+
+def _short_to_new_message(
+    update: types.UpdateShortMessage | types.UpdateShortChatMessage,
+) -> types.UpdateNewMessage:
+    if isinstance(update, types.UpdateShortMessage):
+        peer = types.PeerUser(update.user_id)
+        from_id = None if update.out else types.PeerUser(update.user_id)
+    else:
+        peer = types.PeerChat(update.chat_id)
+        from_id = types.PeerUser(update.from_id)
+    message = types.Message(
+        id=update.id,
+        peer_id=peer,
+        from_id=from_id,
+        date=update.date,
+        message=update.message,
+        out=bool(update.out),
+        mentioned=bool(update.mentioned),
+        media_unread=bool(update.media_unread),
+        silent=bool(update.silent),
+        fwd_from=update.fwd_from,
+        via_bot_id=update.via_bot_id,
+        reply_to=update.reply_to,
+        entities=update.entities,
+        ttl_period=update.ttl_period,
+    )
+    return types.UpdateNewMessage(
+        message=message, pts=update.pts, pts_count=update.pts_count
+    )
 
 
 def _needs_media(events: list[dict[str, Any]]) -> bool:
@@ -67,7 +101,9 @@ def _channel_peer_id(update: object) -> int | None:
     ):
         peer = getattr(update.message, "peer_id", None)
         return telethon_utils.get_peer_id(peer) if peer is not None else None
-    if isinstance(update, types.UpdateDeleteChannelMessages):
+    if isinstance(
+        update, (types.UpdateDeleteChannelMessages, types.UpdateReadChannelInbox)
+    ):
         return telethon_utils.get_peer_id(types.PeerChannel(update.channel_id))
     return None
 
@@ -119,8 +155,32 @@ def _apply_private(conn: sqlite3.Connection, update: object) -> str:
         if pts != cursor.pts + pts_count:
             conn.rollback()
             return "fallback"
+        if isinstance(update, types.UpdateReadHistoryInbox):
+            peer_id = telethon_utils.get_peer_id(update.peer)
+            dialogs_cache.mark_read(
+                conn, peer_id, still_unread_count=update.still_unread_count
+            )
+            new_cursor = ChangesCursor(
+                pts=pts,
+                qts=cursor.qts,
+                date=cursor.date,
+                seq=cursor.seq,
+            )
+            store_mod.write_account_sync(
+                conn,
+                changes_cursor=changes_cursor.encode(new_cursor),
+                touch_sync=True,
+            )
+            return "applied"
+        mapped_update = (
+            _short_to_new_message(update)
+            if isinstance(
+                update, (types.UpdateShortMessage, types.UpdateShortChatMessage)
+            )
+            else update
+        )
         events = changes_engine._map_update(
-            update, chats=(), skipped={}, private_deletes=True
+            mapped_update, chats=(), skipped={}, private_deletes=True
         )
         if not events or any(event.get("truncated") for event in events):
             conn.rollback()
@@ -158,7 +218,21 @@ def _apply_channel(
     conn: sqlite3.Connection, update: object, channels: frozenset[int]
 ) -> str:
     peer_id = _channel_peer_id(update)
-    if peer_id is None or peer_id not in channels:
+    if peer_id is None:
+        return "ignore"
+    if isinstance(update, types.UpdateReadChannelInbox):
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            dialogs_cache.mark_read(
+                conn, peer_id, still_unread_count=update.still_unread_count
+            )
+            conn.commit()
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        return "applied"
+    if peer_id not in channels:
         return "ignore"
     conn.execute("BEGIN IMMEDIATE")
     try:

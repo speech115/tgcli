@@ -5,11 +5,13 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from tgcli import state_paths
+from tgcli import keep as keep_mod, state_paths
 from tgcli.archive import (
     dialogs_cache as dialogs_cache_mod,
     search as archive_search_mod,
@@ -17,10 +19,25 @@ from tgcli.archive import (
 from tgcli.config import Account, Config, load_config
 
 ARCHIVE_FRESH_SECONDS = 120
+LISTENER_FRESH_SECONDS = 1020
+
+_ACTIVE_CONFIG: ContextVar[Config | None] = ContextVar(
+    "tgcli_fast_read_config", default=None
+)
+
+
+@contextmanager
+def use_config(config: Config | None):
+    """Share an already-loaded `Config` with archive-first reads on this call."""
+    token = _ACTIVE_CONFIG.set(config)
+    try:
+        yield
+    finally:
+        _ACTIVE_CONFIG.reset(token)
 
 
 def _archive_db(alias: str, config: Config | None = None) -> Path:
-    cfg = config if config is not None else load_config()
+    cfg = config if config is not None else (_ACTIVE_CONFIG.get() or load_config())
     root = (
         cfg.archive_root.expanduser()
         if cfg.archive_root is not None
@@ -29,7 +46,9 @@ def _archive_db(alias: str, config: Config | None = None) -> Path:
     return root / alias / "archive.db"
 
 
-def _open_fresh(alias: str, config: Config | None = None) -> sqlite3.Connection | None:
+def _open_fresh(
+    alias: str, config: Config | None = None, *, listener_live: bool = False
+) -> sqlite3.Connection | None:
     db_path = _archive_db(alias, config)
     if not db_path.is_file():
         return None
@@ -56,7 +75,8 @@ def _open_fresh(alias: str, config: Config | None = None) -> sqlite3.Connection 
     if synced.tzinfo is None:
         synced = synced.replace(tzinfo=UTC)
     age = (datetime.now(UTC) - synced).total_seconds()
-    if age < 0 or age > ARCHIVE_FRESH_SECONDS:
+    max_age = LISTENER_FRESH_SECONDS if listener_live else ARCHIVE_FRESH_SECONDS
+    if age < 0 or age > max_age:
         conn.close()
         return None
     return conn
@@ -125,11 +145,12 @@ def try_read(
     until: datetime | None = None,
     topic: int | None = None,
     config: Config | None = None,
+    listener_live: bool = False,
 ) -> dict[str, Any] | None:
     """Serve `tg read` from a fresh local archive.db when coverage is complete."""
     if topic is not None:
         return None
-    conn = _open_fresh(alias, config)
+    conn = _open_fresh(alias, config, listener_live=listener_live)
     if conn is None:
         return None
     try:
@@ -190,11 +211,12 @@ def try_search(
     from_user: str | None = None,
     since: datetime | None = None,
     config: Config | None = None,
+    listener_live: bool = False,
 ) -> dict[str, Any] | None:
     """Serve single-chat `tg search` from a fresh, complete local archive.db."""
     if chat is None or from_user is not None:
         return None
-    conn = _open_fresh(alias, config)
+    conn = _open_fresh(alias, config, listener_live=listener_live)
     if conn is None:
         return None
     try:
@@ -242,11 +264,12 @@ def try_dialogs(
     unread_only: bool = False,
     kind: str | None = None,
     config: Config | None = None,
+    listener_live: bool = False,
 ) -> dict[str, Any] | None:
     """Serve `tg dialogs` from a fresh local dialogs_cache in archive.db."""
     if unread_only:
         return None
-    conn = _open_fresh(alias, config)
+    conn = _open_fresh(alias, config, listener_live=listener_live)
     if conn is None:
         return None
     try:
@@ -260,7 +283,12 @@ def try_dialogs(
         if updated is None:
             return None
         age = (datetime.now(UTC) - updated).total_seconds()
-        if age < 0 or age > dialogs_cache_mod.DIALOGS_CACHE_FRESH_SECONDS:
+        max_age = (
+            LISTENER_FRESH_SECONDS
+            if listener_live
+            else dialogs_cache_mod.DIALOGS_CACHE_FRESH_SECONDS
+        )
+        if age < 0 or age > max_age:
             return None
         has_more = bool(meta["has_more"])
         fetched_limit = int(meta["fetched_limit"])
@@ -304,11 +332,15 @@ def try_dialogs(
         conn.close()
 
 
-def try_command(args: Any, account: Account) -> dict[str, Any] | None:
+def try_command(
+    args: Any, account: Account, *, config: Config | None = None
+) -> dict[str, Any] | None:
     """Attempt to answer `dialogs`, `read`, or `search` from a fresh local archive."""
     if getattr(args, "live", False):
         return None
     command = getattr(args, "command", None)
+    role = getattr(args, "session_role", None)
+    listener_live = keep_mod.listener_alive(keep_mod.key(account.session, role))
     with contextlib.suppress(Exception):
         if command == "dialogs":
             return try_dialogs(
@@ -316,6 +348,8 @@ def try_command(args: Any, account: Account) -> dict[str, Any] | None:
                 limit=args.limit,
                 unread_only=bool(args.unread_only),
                 kind=args.kind,
+                config=config,
+                listener_live=listener_live,
             )
         if command == "read":
             return try_read(
@@ -327,6 +361,8 @@ def try_command(args: Any, account: Account) -> dict[str, Any] | None:
                 since=args.since,
                 until=args.until,
                 topic=args.topic,
+                config=config,
+                listener_live=listener_live,
             )
         if command == "search" and not getattr(args, "all", False):
             return try_search(
@@ -336,5 +372,7 @@ def try_command(args: Any, account: Account) -> dict[str, Any] | None:
                 limit=args.limit,
                 from_user=args.from_user,
                 since=args.since,
+                config=config,
+                listener_live=listener_live,
             )
     return None

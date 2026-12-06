@@ -1,11 +1,11 @@
 """Local safety gates and audit records for mutations."""
 
 import json
-import os
 from contextvars import ContextVar, Token
 from datetime import UTC, datetime
 from pathlib import Path
 
+from tgcli import env
 from tgcli.errors import ConfigError, PolicyError
 from tgcli.state_paths import (
     ensure_state_dir,
@@ -36,7 +36,7 @@ def env_flag(name: str) -> bool:
     protection off. Any other spelling than the accepted ones is a config
     error rather than a guess either way.
     """
-    raw = os.environ.get(name)
+    raw = env.get(name)
     if raw is None:
         return False
     value = raw.strip().lower()

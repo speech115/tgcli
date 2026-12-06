@@ -179,7 +179,7 @@ class Server:
 
 
 def _open(db: bytes) -> sqlite3.Connection:
-    conn = sqlite3.connect(":memory:")
+    conn = sqlite3.connect(":memory:", cached_statements=0)
     conn.row_factory = sqlite3.Row
     conn.create_function("tgcli_casefold", 1, schema._casefold)
     if db:
