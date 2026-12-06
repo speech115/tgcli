@@ -1,5 +1,6 @@
 """Session files, per-account locks, Telethon client lifecycle."""
 
+import asyncio
 import fcntl
 import platform
 import time
@@ -231,6 +232,7 @@ def _make_client(
 
 
 _held: dict[Path, TelegramClient] = {}
+_held_locks: dict[Path, asyncio.Lock] = {}
 
 
 @asynccontextmanager
@@ -248,10 +250,12 @@ async def hold(account: Account, *, role: str | None = None, updates: bool = Fal
         raise ConfigError(f"session {session_label(account, role)!r} is already held")
     async with client(account, role=role, updates=updates) as tg:
         _held[path] = tg
+        _held_locks[path] = asyncio.Lock()
         try:
             yield tg
         finally:
-            del _held[path]
+            _held.pop(path, None)
+            _held_locks.pop(path, None)
 
 
 def lock_free(session_file: Path) -> bool:
@@ -261,9 +265,20 @@ def lock_free(session_file: Path) -> bool:
 
 
 @asynccontextmanager
-async def _reuse(tg: TelegramClient, label: str, *, mutation_safe: bool):
+async def _reuse(
+    tg: TelegramClient,
+    label: str,
+    *,
+    mutation_safe: bool,
+    connect_lock: asyncio.Lock | None = None,
+):
     if not tg.is_connected():
-        await tg.connect()
+        if connect_lock is not None:
+            async with connect_lock:
+                if not tg.is_connected():
+                    await tg.connect()
+        else:
+            await tg.connect()
     vars(tg).pop("_cached_me", None)
     call = vars(tg).get("_call")
     retries, flood_sleep = tg._request_retries, tg.flood_sleep_threshold
@@ -277,12 +292,14 @@ async def _reuse(tg: TelegramClient, label: str, *, mutation_safe: bool):
             f"session {label!r} needs reauthentication; authorize it again"
         ) from exc
     finally:
-        tg._request_retries = retries
-        tg.flood_sleep_threshold = flood_sleep
-        if call is None:
-            vars(tg).pop("_call", None)
-        else:
-            tg._call = call
+        if mutation_safe:
+            tg._request_retries = retries
+            tg.flood_sleep_threshold = flood_sleep
+        if vars(tg).get("_call") is not call:
+            if call is None:
+                vars(tg).pop("_call", None)
+            else:
+                tg._call = call
 
 
 @asynccontextmanager
@@ -296,7 +313,12 @@ async def client(
     path = session_path(account, role)
     label = session_label(account, role)
     if path in _held:
-        async with _reuse(_held[path], label, mutation_safe=mutation_safe) as tg:
+        async with _reuse(
+            _held[path],
+            label,
+            mutation_safe=mutation_safe,
+            connect_lock=_held_locks.get(path),
+        ) as tg:
             yield tg
         return
     if role is not None and not path.is_file():

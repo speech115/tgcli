@@ -208,7 +208,7 @@ def _parse(
     tokens = sys.argv[1:] if argv is None else argv
     printed = io.StringIO()
     try:
-        with contextlib.redirect_stdout(printed):
+        with output.redirect_stdout(printed):
             return parser.parse_args(tokens)
     except SystemExit as err:
         if err.code == 0 and HELP_TOKENS.intersection(tokens):

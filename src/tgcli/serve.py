@@ -25,6 +25,7 @@ import io
 import json
 import math
 import os
+import select
 import signal
 import socket
 import sqlite3
@@ -32,6 +33,7 @@ import sys
 import threading
 import time
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import IO, Any
 
@@ -84,21 +86,12 @@ def invoke(argv: list[str], parser: argparse.ArgumentParser, stdin: str = "") ->
     """Run one `tg` invocation in this process and capture what it printed."""
     out, err = io.StringIO(), io.StringIO()
     with (
-        contextlib.redirect_stdout(out),
-        contextlib.redirect_stderr(err),
-        _stdin(io.StringIO(stdin)),
+        output.redirect_stdout(out),
+        output.redirect_stderr(err),
+        output.redirect_stdin(io.StringIO(stdin)),
     ):
         code = cli.main(argv, parser=parser)
     return {"exit_code": code, "stdout": out.getvalue(), "stderr": err.getvalue()}
-
-
-@contextlib.contextmanager
-def _stdin(stream: IO[str]):
-    previous, sys.stdin = sys.stdin, stream
-    try:
-        yield
-    finally:
-        sys.stdin = previous
 
 
 @contextlib.contextmanager
@@ -137,10 +130,71 @@ def serve(
 
 
 KEEP_BUSY = 75
+KEEP_MAX_WORKERS = 4
 SLEEP_SKEW_SECONDS = 5.0
 REQUEST_WAIT_SECONDS = 5.0
 RELEASE_POLL_SECONDS = 1.0
 _DECLINED = {"declined": True}
+
+
+class _EnvGate:
+    """Allow concurrent requests sharing one TGCLI_* env; serialize changes."""
+
+    def __init__(self, base_env: dict[str, str]) -> None:
+        self._cond = threading.Condition()
+        self._base_env = dict(base_env)
+        self._current_env = dict(base_env)
+        self._active = 0
+        self._exclusive = False
+        self._waiting_exclusive = 0
+
+    @contextlib.contextmanager
+    def shared(self, env: dict[str, str]) -> Generator[None]:
+        with self._cond:
+            while (
+                self._exclusive
+                or self._waiting_exclusive > 0
+                or (self._active > 0 and self._current_env != env)
+            ):
+                self._cond.wait()
+            if self._current_env != env:
+                _set_tgcli_env(env)
+                self._current_env = dict(env)
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._active -= 1
+                if self._active == 0:
+                    if self._current_env != self._base_env:
+                        _set_tgcli_env(self._base_env)
+                        self._current_env = dict(self._base_env)
+                    self._cond.notify_all()
+
+    @contextlib.contextmanager
+    def exclusive(self) -> Generator[None]:
+        with self._cond:
+            self._waiting_exclusive += 1
+            try:
+                while self._exclusive or self._active > 0:
+                    self._cond.wait()
+                self._exclusive = True
+            finally:
+                self._waiting_exclusive -= 1
+            if self._current_env != self._base_env:
+                _set_tgcli_env(self._base_env)
+                self._current_env = dict(self._base_env)
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._exclusive = False
+                self._cond.notify_all()
+
+    def restore(self) -> None:
+        with self.exclusive():
+            pass
 
 
 def keep(
@@ -195,41 +249,108 @@ def _keep_loop(
     listener: Listener | None = None,
 ) -> None:
     mark = keep_mod.fingerprint()
+    gate = _EnvGate(keep_mod.tgcli_env())
+    state_lock = threading.Lock()
     wall, mono = time.time(), time.monotonic()
-    while True:
-        left = idle - (time.monotonic() - mono)
-        if left <= 0 or keep_mod.release_path(name).exists():
-            return
-        if listener is not None:
-            slept = (time.time() - wall) - (time.monotonic() - mono)
-            if slept > SLEEP_SKEW_SECONDS or keep_mod.fingerprint() != mark:
-                return
-            wall, mono = time.time(), time.monotonic()
-            listener.tick()
-        server.settimeout(min(left, RELEASE_POLL_SECONDS))
+    in_flight = 0
+    stop_event = threading.Event()
+    wake_r, wake_w = os.pipe()
+
+    def wake() -> None:
+        stop_event.set()
+        with contextlib.suppress(OSError):
+            os.write(wake_w, b"x")
+
+    def serve_conn(conn: socket.socket) -> None:
+        nonlocal wall, mono, in_flight
+        stop = False
         try:
-            conn, _ = server.accept()
-        except TimeoutError:
-            continue
-        with conn:
-            slept = (time.time() - wall) - (time.monotonic() - mono)
-            request = _read_request(conn)
-            if _hung_up(conn):
-                reply, stop = None, False
-            elif slept > SLEEP_SKEW_SECONDS:
-                reply, stop = _DECLINED, True
-            else:
+            with conn:
+                request = _read_request(conn)
+                if _hung_up(conn):
+                    reply = None
+                else:
+                    try:
+                        with (
+                            loop.cancellable() as token,
+                            _cancel_on_hangup(conn, token),
+                        ):
+                            reply, stop = answer(
+                                request, parser, name, mark, env_gate=gate
+                            )
+                    except KeyboardInterrupt:
+                        reply = None
+                if reply is not None:
+                    with contextlib.suppress(OSError):
+                        conn.sendall(
+                            json.dumps(reply, ensure_ascii=False).encode() + b"\n"
+                        )
+        finally:
+            with state_lock:
+                in_flight -= 1
+                wall, mono = time.time(), time.monotonic()
+            if stop:
+                wake()
+
+    executor = ThreadPoolExecutor(
+        max_workers=KEEP_MAX_WORKERS, thread_name_prefix="tg-keep-req"
+    )
+    try:
+        with output.thread_local_streams():
+            while not stop_event.is_set():
+                with state_lock:
+                    busy = in_flight > 0
+                    cur_wall, cur_mono = wall, mono
+                left = idle - (time.monotonic() - cur_mono)
+                if (not busy and left <= 0) or keep_mod.release_path(name).exists():
+                    break
+                if listener is not None:
+                    slept = (time.time() - cur_wall) - (time.monotonic() - cur_mono)
+                    if slept > SLEEP_SKEW_SECONDS or keep_mod.fingerprint() != mark:
+                        break
+                    with state_lock:
+                        wall, mono = time.time(), time.monotonic()
+                    if listener.due(time.monotonic()):
+                        with gate.exclusive():
+                            listener.tick()
+                        with state_lock:
+                            wall, mono = time.time(), time.monotonic()
+                timeout = min(
+                    max(left, 0.05) if not busy else RELEASE_POLL_SECONDS,
+                    RELEASE_POLL_SECONDS,
+                )
+                readable, _, _ = select.select([server, wake_r], [], [], timeout)
+                if wake_r in readable or stop_event.is_set():
+                    break
+                if server not in readable:
+                    continue
                 try:
-                    with _cancel_on_hangup(conn):
-                        reply, stop = answer(request, parser, name, mark)
-                except KeyboardInterrupt:
-                    return
-            if reply is not None:
-                with contextlib.suppress(OSError):
-                    conn.sendall(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
-        if stop:
-            return
-        wall, mono = time.time(), time.monotonic()
+                    conn, _ = server.accept()
+                except OSError:
+                    continue
+                with state_lock:
+                    slept = (time.time() - wall) - (time.monotonic() - mono)
+                if slept > SLEEP_SKEW_SECONDS:
+                    with conn:
+                        _read_request(conn)
+                        if not _hung_up(conn):
+                            with contextlib.suppress(OSError):
+                                conn.sendall(
+                                    json.dumps(_DECLINED, ensure_ascii=False).encode()
+                                    + b"\n"
+                                )
+                    break
+                with state_lock:
+                    in_flight += 1
+                    wall, mono = time.time(), time.monotonic()
+                executor.submit(serve_conn, conn)
+    finally:
+        executor.shutdown(wait=True)
+        gate.restore()
+        with contextlib.suppress(OSError):
+            os.close(wake_r)
+        with contextlib.suppress(OSError):
+            os.close(wake_w)
 
 
 LISTEN_QUIET_SECONDS = 2.0
@@ -410,17 +531,15 @@ def _hung_up(conn: socket.socket) -> bool:
 
 
 @contextlib.contextmanager
-def _cancel_on_hangup(conn: socket.socket) -> Generator[None]:
-    """Interrupt the running request when its caller goes away.
+def _cancel_on_hangup(conn: socket.socket, token: loop.CancelToken) -> Generator[None]:
+    """Cancel this request's loop task when its caller closes the socket.
 
     The caller sends nothing after its request, so a read that returns is
     the caller closing: it was interrupted, killed, or ran out of its
-    `--timeout`. The request then stops as a Ctrl-C would, and its journal
-    row says INTERRUPTED. Off the main thread there is no signal to raise.
+    `--timeout`. Cancelling the per-request token turns into KeyboardInterrupt
+    only on this worker thread, so sibling kept reads continue undisturbed
+    and this request's journal row says INTERRUPTED.
     """
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
     done = threading.Event()
     guard = threading.Lock()
 
@@ -431,7 +550,7 @@ def _cancel_on_hangup(conn: socket.socket) -> Generator[None]:
             pass
         with guard:
             if not done.is_set():
-                os.kill(os.getpid(), signal.SIGINT)
+                token.cancel()
 
     conn.settimeout(None)
     watcher = threading.Thread(target=watch, name="tg-keep-watch", daemon=True)
@@ -456,7 +575,12 @@ def _read_request(conn: socket.socket) -> object:
 
 
 def answer(
-    request: object, parser: argparse.ArgumentParser, name: str, mark: str
+    request: object,
+    parser: argparse.ArgumentParser,
+    name: str,
+    mark: str,
+    *,
+    env_gate: _EnvGate | None = None,
 ) -> tuple[dict, bool]:
     """The reply to one keeper request, and whether the keeper must exit.
 
@@ -481,7 +605,8 @@ def answer(
         return _DECLINED, False
     if any(env.get(n) != os.environ.get(n) for n in keep_mod.SHARED_ENV):
         return _DECLINED, False
-    with _environment(env):
+    scope = env_gate.shared(env) if env_gate is not None else _environment(env)
+    with scope:
         if not _is_kept(parser, argv, name):
             return _DECLINED, False
         return invoke(argv, parser), False
@@ -490,8 +615,8 @@ def answer(
 def _is_kept(parser: argparse.ArgumentParser, argv: list[str], name: str) -> bool:
     try:
         with (
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(io.StringIO()),
+            output.redirect_stdout(io.StringIO()),
+            output.redirect_stderr(io.StringIO()),
         ):
             args = parser.parse_args(argv)
         if command_key(args) not in keep_mod.KEPT:

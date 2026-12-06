@@ -44,7 +44,8 @@ def armed(seconds: float | None):
     try:
         yield
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
+        if threading.current_thread() is threading.main_thread():
+            signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
 
 
@@ -66,7 +67,8 @@ def run(coro, timeout):
         done, _ = await asyncio.wait({task}, timeout=timeout)
         if done:
             return task.result()
-        signal.setitimer(signal.ITIMER_REAL, 0)
+        if threading.current_thread() is threading.main_thread():
+            signal.setitimer(signal.ITIMER_REAL, 0)
         done, _ = await asyncio.wait({task}, timeout=GRACE)
         if done:
             try:
