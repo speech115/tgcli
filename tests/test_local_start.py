@@ -51,6 +51,9 @@ WITHOUT_TELETHON = textwrap.dedent(
 )
 
 LOCAL = [
+    ["--json", "accounts", "list"],
+    ["--json", "accounts", "show", "main"],
+    ["--json", "clone", "status"],
     ["--json", "archive", "read", "news"],
     ["--json", "archive", "search", "елка"],
     ["--json", "archive", "status"],

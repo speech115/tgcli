@@ -346,7 +346,7 @@ def probe_path(db_path: Path) -> dict[str, Any]:
     if not db_path.exists():
         return {"schema_version": None, "integrity": "missing"}
     try:
-        conn = connect(db_path)
+        conn = connect(db_path, verify_integrity=False)
     except PolicyError as exc:
         return {"schema_version": None, "integrity": str(exc)}
     try:
