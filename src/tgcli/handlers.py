@@ -91,6 +91,12 @@ def setup(args) -> dict:
     )
 
 
+def status(args, config) -> dict:
+    from tgcli.commands import status as status_cmd
+
+    return status_cmd.overview(config, args.account)
+
+
 def doctor(args, config) -> dict:
     from tgcli.commands import doctor as doctor_cmd
 
