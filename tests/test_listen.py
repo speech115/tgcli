@@ -293,3 +293,54 @@ def test_a_sync_stops_at_its_cap_and_one_that_left_work_runs_again(
         ]
         == []
     )
+
+
+def test_daemon_holds_multiple_accounts_in_one_process(env, monkeypatch, capsys):
+    two = CONFIG + (
+        '\n[accounts.spare]\napi_id = 12345\napi_hash = "abcdef0123456789"\n'
+    )
+    (env / "config.toml").write_text(two)
+    sessions = env / "state" / "sessions"
+    sessions.mkdir(parents=True, exist_ok=True)
+    (sessions / "main.session").write_bytes(b"x")
+    (sessions / "spare.session").write_bytes(b"x")
+
+    clients: dict[str, ConnectingClient] = {}
+
+    def make_client(path, account, mutation_safe=False, updates=False):
+        c = ConnectingClient()
+        clients[account.alias] = c
+        return c
+
+    monkeypatch.setattr(session, "_make_client", make_client)
+    monkeypatch.setattr(serve, "DAEMON_SCAN_SECONDS", 0.05)
+
+    stop = threading.Event()
+    result: list[int] = []
+    thread = threading.Thread(
+        target=lambda: result.append(serve.daemon(shutdown_event=stop)),
+        daemon=True,
+    )
+    thread.start()
+    try:
+        wait_for(
+            lambda: (
+                keep.socket_path("main").exists() and keep.socket_path("spare").exists()
+            ),
+            "daemon did not open sockets for both accounts",
+        )
+        capsys.readouterr()
+        assert keep.try_kept(["--account", "main", "--json", "dialogs"]) == 0
+        assert json.loads(capsys.readouterr().out)["dialogs"] == []
+        assert keep.try_kept(["--account", "spare", "--json", "dialogs"]) == 0
+        assert json.loads(capsys.readouterr().out)["dialogs"] == []
+        assert set(clients) == {"main", "spare"}
+        assert all(c.connects == 1 for c in clients.values())
+    finally:
+        stop.set()
+        thread.join(timeout=10)
+
+    assert not thread.is_alive()
+    assert result == [0]
+    assert not keep.socket_path("main").exists()
+    assert not keep.socket_path("spare").exists()
