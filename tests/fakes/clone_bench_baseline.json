@@ -6,7 +6,7 @@
         "phase": "initial",
         "exit": 0,
         "requests": {
-          "ForwardMessagesRequest": 120,
+          "ForwardMessagesRequest": 73,
           "GetDiscussionMessageRequest": 48,
           "GetFullChannelRequest": 1,
           "GetHistoryRequest (iter_messages)": 8,
@@ -18,8 +18,8 @@
           "get_me": 2,
           "get_messages": 11
         },
-        "total_requests": 342,
-        "state_saves": 770,
+        "total_requests": 295,
+        "state_saves": 676,
         "completeness": {
           "expected": 312,
           "copied": 312,
@@ -74,7 +74,7 @@
         "phase": "incremental",
         "exit": 0,
         "requests": {
-          "ForwardMessagesRequest": 7,
+          "ForwardMessagesRequest": 4,
           "GetDiscussionMessageRequest": 3,
           "GetFullChannelRequest": 1,
           "GetHistoryRequest": 1,
@@ -85,8 +85,8 @@
           "get_me": 2,
           "get_messages": 5
         },
-        "total_requests": 34,
-        "state_saves": 44,
+        "total_requests": 31,
+        "state_saves": 38,
         "completeness": {
           "expected": 329,
           "copied": 329,

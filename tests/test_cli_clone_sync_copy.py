@@ -40,6 +40,123 @@ def test_clone_sync_keeps_native_forward_header_for_reforwarded_broadcast_post(
     assert by_id == {(2,): True, (3,): False}
 
 
+def test_clone_sync_coalesces_consecutive_forwards_up_to_batch_cap(
+    config_env, monkeypatch, capsys
+):
+    """Consecutive compatible broadcast posts travel in vectorized chunks."""
+    from tgcli.clone import send as clone_send
+
+    seed_clone()
+    total = clone_send.FORWARD_BATCH_MAX * 2 + 7
+    client = CloneSyncClient([message(i) for i in range(1, total + 1)])
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "@source", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+
+    forwards = [
+        list(request.id)
+        for request in client.requests
+        if isinstance(request, functions.messages.ForwardMessagesRequest)
+    ]
+    assert [len(batch) for batch in forwards] == [
+        clone_send.FORWARD_BATCH_MAX,
+        clone_send.FORWARD_BATCH_MAX,
+        7,
+    ]
+    assert payload["sync"]["copied"] == total
+    assert payload["sync"]["forwarded"] == total
+
+
+def test_clone_sync_flushes_forward_buffer_before_reply_to_buffered_post(
+    config_env, monkeypatch, capsys
+):
+    """A reply to an earlier buffered post must flush first so its parent is mapped."""
+    seed_clone()
+    client = CloneReuploadClient(
+        [
+            message(2, message="first"),
+            message(3, message="second"),
+            message(
+                4,
+                message="reply to second",
+                reply_to=types.MessageReplyHeader(reply_to_msg_id=3),
+            ),
+            message(5, message="after"),
+        ],
+        protected=False,
+    )
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "@source", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["sync"]["reply_flattened"] == 0
+    assert payload["sync"]["forwarded"] == 3
+    assert payload["sync"]["reuploaded"] == 1
+    forwards = [
+        list(request.id)
+        for request in client.requests
+        if isinstance(request, functions.messages.ForwardMessagesRequest)
+    ]
+    assert forwards == [[2, 3], [5]]
+
+
+def test_clone_sync_coalesced_forward_falls_back_per_batch_on_rpc_refusal(
+    config_env, monkeypatch, capsys
+):
+    """A non-transient RPCError on a coalesced multi-batch retries each batch alone."""
+    from telethon import errors as telethon_errors
+
+    seed_clone()
+
+    class RejectMultiForward(CloneSyncClient):
+        async def __call__(self, request):
+            if (
+                isinstance(request, functions.messages.ForwardMessagesRequest)
+                and len(request.id) > 1
+            ):
+                raise telethon_errors.BadRequestError(
+                    request=request, message="MESSAGE_ID_INVALID", code=400
+                )
+            return await super().__call__(request)
+
+    client = RejectMultiForward([message(2), message(3), message(4)])
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "@source", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["sync"]["copied"] == 3
+    assert payload["sync"]["forwarded"] == 3
+    forwards = [
+        list(request.id)
+        for request in client.requests
+        if isinstance(request, functions.messages.ForwardMessagesRequest)
+    ]
+    assert forwards == [[2], [3], [4]]
+
+
+def test_clone_sync_limit_counts_logical_batches_even_with_forward_coalescing(
+    config_env, monkeypatch, capsys
+):
+    seed_clone()
+    client = CloneSyncClient([message(i) for i in range(1, 10)])
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "@source", "--limit", "3", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["sync"]["copied"] == 3
+    assert payload["sync"]["more"] is True
+    forwards = [
+        list(request.id)
+        for request in client.requests
+        if isinstance(request, functions.messages.ForwardMessagesRequest)
+    ]
+    assert forwards == [[1, 2, 3]]
+
+
 def test_clone_sync_reuploads_protected_forwarded_album_prefixes_leading_item_only(
     config_env, monkeypatch, capsys
 ):

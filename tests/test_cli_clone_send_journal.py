@@ -53,16 +53,16 @@ def test_next_run_adopts_a_batch_telegram_sent_but_did_not_confirm(
     assert "did not confirm" in capsys.readouterr().err
     interrupted = state.load(clone_state.clone_id)
     assert interrupted is not None
-    assert interrupted.send_intents == {"posts": {"kind": "batch", "sources": [2]}}
+    assert interrupted.send_intents == {"posts": {"kind": "batch", "sources": [2, 3]}}
 
     assert main(["clone", "sync", "@source", "--json"]) == 0
 
-    assert "adopted 1 message" in capsys.readouterr().err
+    assert "adopted 2 message" in capsys.readouterr().err
     resumed = state.load(clone_state.clone_id)
     assert resumed is not None
     assert resumed.id_map == {2: 2, 3: 3}
     assert resumed.send_intents == {}
-    assert _forwarded(client) == [[2], [3]]
+    assert _forwarded(client) == [[2, 3]]
 
 
 def test_a_send_that_never_left_is_sent_again(config_env, monkeypatch, capsys):
@@ -96,9 +96,9 @@ def test_a_tail_the_intent_does_not_explain_still_needs_repair(
 
     error = json.loads(capsys.readouterr().err)["error"]
     assert "unexpected tail" in error["message"]
-    assert error["unexpected"] == 2
+    assert error["unexpected"] == 3
     kept = state.load(clone_state.clone_id)
     assert kept is not None
     assert kept.id_map == {}
-    assert kept.send_intents == {"posts": {"kind": "batch", "sources": [2]}}
-    assert _forwarded(client) == [[2]]
+    assert kept.send_intents == {"posts": {"kind": "batch", "sources": [2, 3]}}
+    assert _forwarded(client) == [[2, 3]]

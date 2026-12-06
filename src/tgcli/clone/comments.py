@@ -49,6 +49,7 @@ async def sync_phase(
     resolve_ctx,
     *,
     posts_exhausted: bool = False,
+    flush=None,
 ) -> bool:
     """Copy the source discussion group into the clone's. Parent posts that
     this phase needs must already be mapped, or a cross-leg comment whose
@@ -102,24 +103,35 @@ async def sync_phase(
             )
         )
     )
+
+    async def _flush() -> None:
+        if flush is not None:
+            await flush()
+
     while True:
         try:
             event = await anext(events)
         except StopAsyncIteration:
+            await _flush()
             break
         except NOT_REFUSALS:
             raise
         except (ValueError, telethon_errors.RPCError):
+            await _flush()
             degrade()
             return False
         if limited():
+            await _flush()
             return True
         if pace.exhausted():
+            await _flush()
             return False
         if isinstance(event, batching.ServiceSkip):
+            await _flush()
             counters["skipped_service"] += 1
             leg.cursor = event.message_id
         elif (posts := _anchor_posts(event.messages, source_channel.id)) is not None:
+            await _flush()
             if not posts_exhausted and any(
                 post_id > clone_state.cursor for post_id in posts.values()
             ):
@@ -136,6 +148,7 @@ async def sync_phase(
                 posts_exhausted=posts_exhausted,
             )
             if classified is not None and classified.kind == "deferred":
+                await _flush()
                 return False
             await copy_batch(event.messages, leg, source_group, group)
             continue
