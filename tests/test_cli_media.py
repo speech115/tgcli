@@ -291,3 +291,47 @@ def test_media_download_restarts_when_the_checkpoint_has_no_partial_file(
     assert Path(data["path"]).read_bytes() == b"abc"
     assert "restarting it from the beginning" in captured.err
     assert not state_path.exists()
+
+
+async def test_private_channel_link_resolves_cached_entity_without_iter_dialogs():
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from telethon.tl import functions, types
+
+    channel = types.Channel(
+        id=987654,
+        title="Private Vault",
+        photo=None,
+        date=datetime(2026, 1, 1, tzinfo=UTC),
+        access_hash=12345,
+        megagroup=False,
+    )
+    marked = -1_000_000_000_000 - 987654
+    seen = {"input": [], "requests": [], "iter_dialogs": 0}
+
+    class CachedSession:
+        def get_input_entity(self, peer):
+            seen["input"].append(peer)
+            return types.InputPeerChannel(channel_id=987654, access_hash=12345)
+
+    class CachedPrivateClient:
+        session = CachedSession()
+
+        async def __call__(self, request):
+            seen["requests"].append(request)
+            assert isinstance(request, functions.channels.GetChannelsRequest)
+            return SimpleNamespace(chats=[channel])
+
+        async def iter_dialogs(self):
+            seen["iter_dialogs"] += 1
+            if False:
+                yield None
+
+    resolved = await media_cmd._resolve_private_entity(
+        CachedPrivateClient(), 987654, "main"
+    )
+    assert resolved is channel
+    assert seen["input"] == [marked]
+    assert len(seen["requests"]) == 1
+    assert seen["iter_dialogs"] == 0

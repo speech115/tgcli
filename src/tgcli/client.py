@@ -24,6 +24,8 @@ proves the session is authorized also answers the command's own `get_me()`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -34,7 +36,27 @@ from telethon.tl import functions, types
 
 from tgcli import cooldown, pace
 from tgcli.errors import RateLimitError
+from tgcli.state_paths import restrict_file
 from tgcli.tg_errors import FLOOD_ERRORS, unless_refused
+
+
+def _enable_session_wal(session: Any) -> None:
+    if not isinstance(session, SQLiteSession):
+        return
+    filename = getattr(session, "filename", None)
+    if not filename or filename == ":memory:":
+        return
+    with contextlib.suppress(sqlite3.Error, OSError):
+        cursor = session._cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+        finally:
+            cursor.close()
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{filename}{suffix}")
+            if sidecar.exists():
+                restrict_file(sidecar)
 
 
 class Client(TelegramClient):
@@ -114,6 +136,7 @@ class Client(TelegramClient):
 
     async def connect(self) -> None:
         self._cached_me = None
+        _enable_session_wal(self.session)
         await super().connect()
 
     async def get_me(self, input_peer: bool = False):

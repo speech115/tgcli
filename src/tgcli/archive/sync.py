@@ -564,7 +564,7 @@ async def sync_archive(
     if interrupted is not None:
         _keep_partial_pass(conn, cursor, [*account["pending_catchups"], *activity])
         raise interrupted
-    await _enrich_private_identity(tg, conn, events)
+    await _enrich_private_identity(tg, conn, events, known_users=doc.get("users") or {})
     recovered: list[int] = []
     if new_gaps or initialized:
         recovered = await _dialogs_behind(tg, conn, stored_only=not new_gaps)
@@ -647,7 +647,11 @@ async def sync_archive(
 
 
 async def _enrich_private_identity(
-    tg, conn: sqlite3.Connection, events: list[dict[str, Any]]
+    tg,
+    conn: sqlite3.Connection,
+    events: list[dict[str, Any]],
+    *,
+    known_users: dict[int, dict[str, Any]] | None = None,
 ) -> None:
     peers = {
         int(event["peer"])
@@ -656,19 +660,26 @@ async def _enrich_private_identity(
         and isinstance(event.get("peer"), int)
         and int(event["peer"]) > 0
     }
+    known = known_users or {}
     for peer_id in peers:
         state = store_mod.get_sync_state(conn, peer_id)
         if state is None:
             continue
         if state.get("username") and state.get("title"):
             continue
-        try:
-            entity = await tg.get_entity(peer_id)
-        except RUN_ABORTING_ERRORS:
-            raise
-        except Exception:
-            continue
-        username = getattr(entity, "username", None)
+        info = known.get(peer_id)
+        if info is not None and (info.get("title") or info.get("username")):
+            username = info.get("username")
+            title = info.get("title") or state.get("title")
+        else:
+            try:
+                entity = await tg.get_entity(peer_id)
+            except RUN_ABORTING_ERRORS:
+                raise
+            except Exception:
+                continue
+            username = getattr(entity, "username", None)
+            title = scope_mod.entity_title(entity)
         with conn:
             store_mod.upsert_sync_state(
                 conn,
@@ -679,7 +690,7 @@ async def _enrich_private_identity(
                 last_error=state.get("last_error"),
                 touch_sync=True,
                 kind="user",
-                title=scope_mod.entity_title(entity),
+                title=title,
                 username=username,
                 chat_ref=f"@{username}" if username else str(peer_id),
             )
