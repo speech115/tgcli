@@ -13,8 +13,6 @@ SNAPSHOTS = Path(__file__).resolve().parent.parent / "snapshots"
 
 VOLATILE = frozenset(
     {
-        "preview_id",
-        "expires_at",
         "created_at",
         "random_id",
         "path",

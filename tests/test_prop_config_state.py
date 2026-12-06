@@ -165,7 +165,7 @@ SWITCH_VALUES = st.one_of(
 GATED = st.sampled_from(
     [
         (["clone", "sync", "@source"], {"TGCLI_READONLY", "TGCLI_NO_SEND"}),
-        (["send", "--commit", "p_none"], {"TGCLI_READONLY", "TGCLI_NO_SEND"}),
+        (["send", "@alice", "hi"], {"TGCLI_READONLY", "TGCLI_NO_SEND"}),
         (["archive", "add", "@chat"], {"TGCLI_READONLY"}),
         (["archive", "sync"], {"TGCLI_READONLY"}),
     ]
@@ -220,18 +220,6 @@ def _modes(root: Path) -> list[tuple[str, int]]:
     ]
 
 
-def _write_preview():
-    made = safety.create_preview({"kind": "send", "text": "x"})
-    safety.begin_commit(made["preview_id"])
-    safety.mark_attempted(made["preview_id"])
-
-
-def _finish_preview():
-    made = safety.create_preview({"kind": "send", "text": "x"})
-    safety.begin_commit(made["preview_id"])
-    safety.finish_commit(made["preview_id"])
-
-
 def _write_login():
     attempt = login_state.create_attempt("main", "phone", api_id=1, api_hash="h")
     login_state.save_phone(attempt["login_id"], "+79990001122")
@@ -247,9 +235,7 @@ def _write_clone():
 
 
 WRITERS = {
-    "preview": _write_preview,
-    "used preview": _finish_preview,
-    "audit": lambda: safety.append_audit("send", "main", {"preview_id": "p"}),
+    "audit": lambda: safety.append_audit("send", "main", {"chat": "@alice"}),
     "journal": lambda: invocations.log_invocation(
         command="read", exit_code=0, duration_ms=1
     ),

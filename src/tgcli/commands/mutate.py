@@ -1,4 +1,4 @@
-"""Preview-to-commit mutations on existing messages."""
+"""Direct mutations on existing messages: edit and delete."""
 
 from telethon.errors import MessageNotModifiedError
 
@@ -6,93 +6,54 @@ from tgcli import chatref, markup, safety
 from tgcli.errors import NotFoundError
 
 
-async def _entity(tg, chat: str):
+async def _input_peer(tg, chat: str):
     try:
-        return await chatref.resolve(tg, chat)
+        return await chatref.resolve_input(tg, chat)
     except ValueError:
         raise NotFoundError(f"dialog not found: {chat!r}") from None
 
 
-async def _input_peer(tg, chat: str, *, expected_peer_id: int | None = None):
-    try:
-        return await chatref.resolve_input(tg, chat, expected_peer_id=expected_peer_id)
-    except ValueError:
-        raise NotFoundError(f"dialog not found: {chat!r}") from None
-
-
-async def _message(tg, entity, message_id: int):
-    message = await tg.get_messages(entity, ids=message_id)
-    if message is None:
-        raise NotFoundError(f"message not found: {message_id}")
-    return message
-
-
-async def prepare_edit(
-    tg, chat: str, message_id: int, text: str, fmt: str = "plain"
+async def edit_message(
+    tg,
+    chat: str,
+    message_id: int,
+    text: str,
+    *,
+    account: str,
+    fmt: str = "plain",
 ) -> dict:
-    markup.render(text, fmt)
-    entity = await _entity(tg, chat)
-    message = await _message(tg, entity, message_id)
-    payload = {
-        "kind": "edit",
-        "chat": chat,
-        "chat_name": chatref.display_name(entity),
-        "message_id": message_id,
-        "old_text": message.text or "",
-        "text": text,
-        "format": fmt,
-    }
-    if (peer_id := chatref.marked_peer_id(entity)) is not None:
-        payload["peer_id"] = peer_id
-    stored = safety.create_preview(payload)
-    keys = ("preview_id", "message_id", "old_text", "text", "format", "expires_at")
-    return {key: stored[key] for key in keys}
-
-
-async def commit_edit(tg, preview_id: str, payload: dict) -> dict:
-    body, entities = markup.render(payload["text"], payload.get("format", "plain"))
-    peer = await _input_peer(
-        tg, payload["chat"], expected_peer_id=payload.get("peer_id")
-    )
+    body, entities = markup.render(text, fmt)
+    peer = await _input_peer(tg, chat)
+    safety.append_audit("edit", account, {"chat": chat, "message_id": message_id})
     try:
         message = await tg.edit_message(
             peer,
-            payload["message_id"],
+            message_id,
             body,
             formatting_entities=entities,
             parse_mode=None,
         )
-        message_id = message.id
+        edited_id = message.id
     except MessageNotModifiedError:
-        message_id = payload["message_id"]
+        edited_id = message_id
     except ValueError:
-        raise NotFoundError(f"dialog not found: {payload['chat']!r}") from None
-    return {"preview_id": preview_id, "message_id": message_id}
+        raise NotFoundError(f"dialog not found: {chat!r}") from None
+    safety.append_audit("edit-result", account, {"message_id": edited_id})
+    return {"message_id": edited_id}
 
 
-async def prepare_delete(tg, chat: str, message_id: int) -> dict:
-    entity = await _entity(tg, chat)
-    message = await _message(tg, entity, message_id)
-    payload = {
-        "kind": "delete",
-        "chat": chat,
-        "chat_name": chatref.display_name(entity),
-        "message_id": message_id,
-        "text": message.text or "",
-    }
-    if (peer_id := chatref.marked_peer_id(entity)) is not None:
-        payload["peer_id"] = peer_id
-    stored = safety.create_preview(payload)
-    keys = ("preview_id", "message_id", "text", "expires_at")
-    return {key: stored[key] for key in keys}
-
-
-async def commit_delete(tg, preview_id: str, payload: dict) -> dict:
-    peer = await _input_peer(
-        tg, payload["chat"], expected_peer_id=payload.get("peer_id")
-    )
+async def delete_message(
+    tg,
+    chat: str,
+    message_id: int,
+    *,
+    account: str,
+) -> dict:
+    peer = await _input_peer(tg, chat)
+    safety.append_audit("delete", account, {"chat": chat, "message_id": message_id})
     try:
-        await tg.delete_messages(peer, [payload["message_id"]], revoke=True)
+        await tg.delete_messages(peer, [message_id], revoke=True)
     except ValueError:
-        raise NotFoundError(f"dialog not found: {payload['chat']!r}") from None
-    return {"preview_id": preview_id, "message_id": payload["message_id"]}
+        raise NotFoundError(f"dialog not found: {chat!r}") from None
+    safety.append_audit("delete-result", account, {"message_id": message_id})
+    return {"message_id": message_id}

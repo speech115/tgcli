@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import functools
-from pathlib import Path
 
 from tgcli import __version__
 from tgcli.archive import arguments as archive_arguments
@@ -60,9 +59,6 @@ def _global_flags() -> _Parser:
     )
     global_flags.add_argument("-v", "--verbose", action="store_true")
     return global_flags
-
-
-GLOBAL_DESTS = frozenset(action.dest for action in _global_flags()._actions)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -189,19 +185,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     archive_arguments.add_to(sub, global_flags)
 
-    p_hook = sub.add_parser(
-        "hook", help="Answer an agent host's hook call", parents=[global_flags]
-    )
-    hook_sub = p_hook.add_subparsers(dest="hook_command", required=True)
-    hook_sub.add_parser(
-        "claude-code",
-        help=(
-            "Claude Code PreToolUse hook for Bash: ask the owner to approve "
-            "each commit, showing its stored preview (JSON on stdin)"
-        ),
-        parents=[global_flags],
-    )
-
     p_read = sub.add_parser(
         "read", help="Read recent messages from a dialog", parents=[global_flags]
     )
@@ -310,10 +293,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_manifest.add_argument("--limit", type=int, default=100)
 
     p_send = sub.add_parser(
-        "send", help="Preview and commit a message", parents=[global_flags]
+        "send", help="Send a message or file", parents=[global_flags]
     )
-    p_send.add_argument("chat", nargs="?", help="target for --preview")
-    p_send.add_argument("text", nargs="?", help="message text for --preview")
+    p_send.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_send.add_argument("text", nargs="?", help="message text")
     p_send.add_argument(
         "--format",
         choices=FORMATS,
@@ -324,20 +307,16 @@ def build_parser() -> argparse.ArgumentParser:
             "(html supports quote/spoiler/custom emoji)"
         ),
     )
-    p_send.add_argument("--preview", action="store_true")
-    p_send.add_argument("--commit", metavar="PREVIEW_ID")
     p_send.add_argument("--reply-to", type=int, dest="reply_to")
     p_send.add_argument("--file")
     p_send.add_argument("--caption")
     p_send.add_argument("--topic", type=int)
     p_send.add_argument("--silent", action="store_true")
 
-    p_edit = sub.add_parser(
-        "edit", help="Preview and commit a message edit", parents=[global_flags]
-    )
-    p_edit.add_argument("chat", nargs="?")
-    p_edit.add_argument("message_id", nargs="?", type=int)
-    p_edit.add_argument("text", nargs="?")
+    p_edit = sub.add_parser("edit", help="Edit a message", parents=[global_flags])
+    p_edit.add_argument("chat")
+    p_edit.add_argument("message_id", type=int)
+    p_edit.add_argument("text")
     p_edit.add_argument(
         "--format",
         choices=FORMATS,
@@ -348,29 +327,19 @@ def build_parser() -> argparse.ArgumentParser:
             "(html supports quote/spoiler/custom emoji)"
         ),
     )
-    p_edit.add_argument("--preview", action="store_true")
-    p_edit.add_argument("--commit", metavar="PREVIEW_ID")
 
-    p_delete = sub.add_parser(
-        "delete", help="Preview and commit a message deletion", parents=[global_flags]
-    )
-    p_delete.add_argument("chat", nargs="?")
-    p_delete.add_argument("message_id", nargs="?", type=int)
-    p_delete.add_argument("--preview", action="store_true")
-    p_delete.add_argument("--commit", metavar="PREVIEW_ID")
+    p_delete = sub.add_parser("delete", help="Delete a message", parents=[global_flags])
+    p_delete.add_argument("chat")
+    p_delete.add_argument("message_id", type=int)
 
     p_forward = sub.add_parser(
         "forward",
-        help="Preview and commit forwarding a message to another chat",
+        help="Forward a message to another chat",
         parents=[global_flags],
     )
-    p_forward.add_argument("from_chat", nargs="?", help="source chat for --preview")
-    p_forward.add_argument(
-        "message_id", nargs="?", type=int, help="id of the message to forward"
-    )
-    p_forward.add_argument("chat", nargs="?", help="destination chat for --preview")
-    p_forward.add_argument("--preview", action="store_true")
-    p_forward.add_argument("--commit", metavar="PREVIEW_ID")
+    p_forward.add_argument("from_chat", help="source chat")
+    p_forward.add_argument("message_id", type=int, help="id of the message to forward")
+    p_forward.add_argument("chat", help="destination chat")
     p_forward.add_argument(
         "--copy",
         action="store_true",
@@ -378,41 +347,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_forward.add_argument("--silent", action="store_true")
 
-    p_run = sub.add_parser(
-        "run",
-        help="Run a Python script with the authenticated client",
-        parents=[global_flags],
-    )
-    p_run.add_argument(
-        "--write", action="store_true", help="allow requests that change Telegram"
-    )
-    p_run.add_argument("script", metavar="SCRIPT", help="script path, or - for stdin")
-    p_run.add_argument("script_args", nargs=argparse.REMAINDER, metavar="ARGS")
-
-    p_export = sub.add_parser(
-        "export", help="Export Telegram data", parents=[global_flags]
-    )
-    export_sub = p_export.add_subparsers(dest="export_kind", required=True)
-    p_export_messages = export_sub.add_parser("messages", parents=[global_flags])
-    p_export_messages.add_argument("chat", help="@username, t.me link, or dialog id")
-    p_export_messages.add_argument("--output", required=True, type=Path)
-    p_export_messages.add_argument("--limit", type=int)
-    p_export_messages.add_argument(
-        "--after-id",
-        type=int,
-        dest="after_id",
-        help="export only messages with id greater than this",
-    )
-    p_export_messages.add_argument(
-        "--append",
-        action="store_true",
-        help="append JSONL (requires --after-id or --resume)",
-    )
-    p_export_messages.add_argument(
-        "--resume",
-        action="store_true",
-        help="append from last JSONL message id in --output",
-    )
     p_clone = sub.add_parser(
         "clone", help="Copy a supported chat", parents=[global_flags]
     )
@@ -423,7 +357,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_clone_init = clone_sub.add_parser("init", parents=[global_flags])
     p_clone_init.add_argument("source", help="source channel, supergroup, or dialog")
-    p_clone_init.add_argument("--commit", metavar="PREVIEW_ID")
     p_clone_init.add_argument(
         "--replace",
         action="store_true",

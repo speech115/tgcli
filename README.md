@@ -106,8 +106,7 @@ That project is archived, and tgcli replaces it. Paste the install line. The age
 ```sh
 tg --json dialogs --unread-only --limit 20
 tg --json search --all "October invoice"
-tg --json send @masha "At 7, see you!" --preview   # returns a preview_id
-tg --json send --commit PREVIEW_ID                  # only after the owner's yes
+tg --json send @masha "At 7, see you!"
 ```
 
 - Every command and flag: `tg COMMAND --help`. The agent guide with the full command table: [SKILL.md](SKILL.md).

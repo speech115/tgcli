@@ -168,7 +168,7 @@ def _execute(args, spec: registry.Command) -> dict:
 
 def _execute_network(args, config) -> dict:
     """Own account resolution, audit context, and one network invocation."""
-    from tgcli import dispatch, preview_commit
+    from tgcli import dispatch
 
     account = resolve_account(config, args.account)
     args.account = account.alias
@@ -176,12 +176,8 @@ def _execute_network(args, config) -> dict:
         LOGGER.debug("resolved account=%s command=%s", account.alias, args.command)
     token = safety.set_audit_role(getattr(args, "session_role", None))
     try:
-        preview_commit.audit_before(args, account)
         network = dispatch.run_network(args, account)
-        data = deadline.run(network, args.timeout)
-        preview_commit.audit_after(args, account, data)
-        preview_commit.finish(args)
-        return data
+        return deadline.run(network, args.timeout)
     finally:
         safety.reset_audit_role(token)
 

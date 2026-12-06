@@ -36,10 +36,6 @@ REFUSALS = [
         ["media", "manifest", "@chan", "--limit", "0"],
         "media manifest --limit must be positive",
     ),
-    (
-        ["export", "messages", "@chan", "--output", "out.jsonl", "--limit", "0"],
-        "export messages --limit must be positive",
-    ),
 ]
 
 

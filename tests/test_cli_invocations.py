@@ -55,28 +55,25 @@ import select
 import signal
 import sys
 
-from tgcli import cli
+from tgcli import cli, handlers
 
 
-class BlockingStdin:
-    "Announce that the invocation is running, then wait to be signalled."
-
-    def read(self):
-        # Not time.sleep: a signal landing after the interpreter's last check
-        # but before the sleep syscall is not seen until the sleep ends, so the
-        # child outlived the parent's wait. The wakeup fd records every signal,
-        # so select returns at once even for one that arrived before it.
-        wake_read, wake_write = os.pipe()
-        os.set_blocking(wake_write, False)
-        signal.set_wakeup_fd(wake_write)
-        sys.stderr.write("READY\\n")
-        sys.stderr.flush()
-        select.select([wake_read], [], [], 30)
-        return ""
+def blocking_list(args, config):
+    # Not time.sleep: a signal landing after the interpreter's last check
+    # but before the sleep syscall is not seen until the sleep ends, so the
+    # child outlived the parent's wait. The wakeup fd records every signal,
+    # so select returns at once even for one that arrived before it.
+    wake_read, wake_write = os.pipe()
+    os.set_blocking(wake_write, False)
+    signal.set_wakeup_fd(wake_write)
+    sys.stderr.write("READY\\n")
+    sys.stderr.flush()
+    select.select([wake_read], [], [], 30)
+    return {"accounts": []}
 
 
-sys.stdin = BlockingStdin()
-sys.argv = ["tg", "run", "-"]
+handlers.accounts_list = blocking_list
+sys.argv = ["tg", "accounts", "list"]
 cli.entrypoint()
 """
 
@@ -105,7 +102,7 @@ def test_termination_signal_journals_an_honest_row_and_dies_by_signal(
     journal = state_dir() / "invocations.jsonl"
     assert journal.exists(), "the killed run appended no journal object"
     entry = read_journal()[-1]
-    assert entry["command"] == "run"
+    assert entry["command"] == "accounts list"
     assert entry["exit_code"] == 128 + signum
     assert entry["error"] == "TERMINATED"
 

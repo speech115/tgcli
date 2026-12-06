@@ -193,8 +193,8 @@ exist:
   `~/.gemini/GEMINI.md`, which Gemini CLI and Antigravity both read. A rerun
   replaces the block.
 - Codex gets `~/.codex/rules/tgcli.rules`, which lets `tg` run outside the
-  sandbox without a prompt, except `send`, `edit`, `delete` and `forward`
-  with `--commit`: Codex asks the human before each of those. In `~/.codex/config.toml` it gets a
+  sandbox without a prompt, except `send`, `edit`, `delete` and `forward`:
+  Codex asks the human before each of those. In `~/.codex/config.toml` it gets a
   `[sandbox_workspace_write]` table that allows the network and writes to
   `~/.config/tgcli` and `~/.local/state/tgcli`. The block saves a backup of
   `config.toml` before it changes the file. It restores the backup if the
@@ -274,8 +274,8 @@ if codex.is_dir():
         f'prefix_rule(pattern=[{tgs}], decision="allow", '
         'justification="tgcli needs the network and writes ~/.config/tgcli '
         'and ~/.local/state/tgcli")\n'
-        f'prefix_rule(pattern=[{tgs}, "--json", {writes}, "--commit"], {ask}'
-        f'prefix_rule(pattern=[{tgs}, {writes}, "--commit"], {ask}'
+        f'prefix_rule(pattern=[{tgs}, "--json", {writes}], {ask}'
+        f'prefix_rule(pattern=[{tgs}, {writes}], {ask}'
     )
     print("codex rule:", rules)
     config = codex / "config.toml"

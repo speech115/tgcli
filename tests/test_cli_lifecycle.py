@@ -10,7 +10,6 @@ import time
 
 import pytest
 
-from tests.conftest import FakeClient, make_session_fake
 from tgcli import __version__
 from tgcli.cli import main
 from tgcli.state_paths import state_dir
@@ -50,12 +49,19 @@ class NeverEofStdin:
         return ""
 
 
-def test_script_stdin_that_never_eofs_hits_the_timeout(config_env, monkeypatch, capsys):
-    make_session_fake(monkeypatch, FakeClient(dialogs=[]))
-    monkeypatch.setattr("sys.stdin", NeverEofStdin())
+def test_blocking_sync_handler_hits_the_timeout(config_env, monkeypatch, capsys):
+    from tgcli import handlers
+
+    def stall(args, config):
+        deadline = time.monotonic() + NeverEofStdin.LIMIT
+        while time.monotonic() < deadline:
+            time.sleep(0.02)
+        return {"accounts": []}
+
+    monkeypatch.setattr(handlers, "accounts_list", stall)
 
     started = time.monotonic()
-    assert main(["--timeout", "0.3", "--json", "run", "-"]) == 1
+    assert main(["--timeout", "0.3", "--json", "accounts", "list"]) == 1
     elapsed = time.monotonic() - started
 
     assert elapsed < NeverEofStdin.LIMIT
@@ -74,7 +80,7 @@ def test_usage_error_without_json_stays_stderr_only(config_env, capsys):
 
 def test_option_like_text_is_not_a_silent_help_exit(config_env, capsys):
     """argparse groups short options, so a `-hi` message fires -h and exits 0."""
-    assert main(["send", "@somebody", "-hi", "--preview"]) == 1
+    assert main(["send", "@somebody", "-hi"]) == 1
 
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -83,7 +89,7 @@ def test_option_like_text_is_not_a_silent_help_exit(config_env, capsys):
 
 
 def test_option_like_text_writes_nothing_to_stdout_under_json(config_env, capsys):
-    assert main(["send", "@somebody", "-hi", "--preview", "--json"]) == 1
+    assert main(["send", "@somebody", "-hi", "--json"]) == 1
 
     captured = capsys.readouterr()
     assert captured.out == ""

@@ -1,13 +1,11 @@
-"""Local safety gates, write previews, and audit records for mutations."""
+"""Local safety gates and audit records for mutations."""
 
 import json
 import os
-import secrets
 from contextvars import ContextVar, Token
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
-from tgcli import atomic
 from tgcli.errors import ConfigError, PolicyError
 from tgcli.state_paths import (
     ensure_state_dir,
@@ -16,7 +14,6 @@ from tgcli.state_paths import (
     state_dir,
 )
 
-PREVIEW_TTL = timedelta(minutes=5)
 _AUDIT_ROLE: ContextVar[str | None] = ContextVar("tgcli_audit_role", default=None)
 
 
@@ -79,111 +76,8 @@ def enforce_local_mutation_allowed(readonly: bool) -> None:
         raise PolicyError("mutation blocked by readonly mode")
 
 
-def previews_dir() -> Path:
-    return state_dir() / "previews"
-
-
 def audit_path() -> Path:
     return state_dir() / "audit.jsonl"
-
-
-def create_preview(payload: dict, *, now: datetime | None = None) -> dict:
-    now = now or datetime.now(UTC)
-    preview_id = f"p_{secrets.token_urlsafe(16)}"
-    expires_at = now + PREVIEW_TTL
-    record = {"payload": payload, "expires_at": expires_at.isoformat()}
-    directory = ensure_state_dir("previews")
-    prune_previews(now=now)
-    path = directory / f"{preview_id}.json"
-    atomic.replace_text(path, json.dumps(record))
-    return {"preview_id": preview_id, "expires_at": record["expires_at"], **payload}
-
-
-def _expires_at(record: dict) -> datetime:
-    """The record's deadline, or a PolicyError.
-
-    A naive or unparseable stamp (hand edit, older build) must not reach a
-    comparison against an aware `now`: a preview whose expiry cannot be
-    established is treated as unusable, never as a TypeError crash on the
-    commit path.
-    """
-    try:
-        expires = datetime.fromisoformat(record["expires_at"])
-    except (KeyError, TypeError, ValueError):
-        raise PolicyError("preview is already used or does not exist") from None
-    if expires.tzinfo is None or expires.utcoffset() is None:
-        raise PolicyError("preview is already used or does not exist")
-    return expires
-
-
-def _preview_path(preview_id: str) -> Path:
-    if not preview_id.startswith("p_") or "/" in preview_id:
-        raise PolicyError("preview is already used or does not exist")
-    return previews_dir() / f"{preview_id}.json"
-
-
-def begin_commit(
-    preview_id: str,
-    *,
-    now: datetime | None = None,
-    expected_kind: str | None = None,
-) -> dict:
-    """Return a live preview's payload; the file stays until finish_commit.
-
-    No state is kept between begin and finish. Telegram is what remembers a
-    delivered write: `send` and `forward` reuse the preview's random_id (a
-    repeat answers RANDOM_ID_DUPLICATE), `edit` treats MESSAGE_NOT_MODIFIED
-    as success, `delete` is idempotent, and `clone init` holds its own slot
-    lock and re-adopts its destination by marker. So a commit that crashed
-    may simply be run again, and two commits of one preview at once deliver
-    one message.
-    """
-    path = _preview_path(preview_id)
-    now = now or datetime.now(UTC)
-    try:
-        record = json.loads(path.read_text())
-    except (FileNotFoundError, ValueError):
-        raise PolicyError("preview is already used or does not exist") from None
-    if not isinstance(record, dict) or not isinstance(record.get("payload"), dict):
-        raise PolicyError("preview is already used or does not exist")
-    if expected_kind is not None and record["payload"].get("kind") != expected_kind:
-        raise PolicyError(f"preview does not match {expected_kind}")
-    if now >= _expires_at(record):
-        raise PolicyError("preview has expired")
-    return record["payload"]
-
-
-def mark_attempted(preview_id: str) -> None:
-    """Record in the preview that its request may have reached Telegram."""
-    path = _preview_path(preview_id)
-    try:
-        record = json.loads(path.read_text())
-    except (FileNotFoundError, ValueError):
-        return
-    record["payload"]["attempted"] = True
-    atomic.replace_text(path, json.dumps(record))
-
-
-def finish_commit(preview_id: str) -> None:
-    """Spend a committed preview: it can never commit again."""
-    _preview_path(preview_id).unlink(missing_ok=True)
-
-
-def prune_previews(*, now: datetime | None = None) -> None:
-    """Drop preview files past their deadline, and leftovers of the older
-    `.pending`/`.attempted`/`.used` bookkeeping."""
-    now = now or datetime.now(UTC)
-    cutoff = (now - PREVIEW_TTL).timestamp()
-    try:
-        paths = list(previews_dir().iterdir())
-    except OSError:
-        return
-    for path in paths:
-        try:
-            if path.suffix != ".json" or path.stat().st_mtime < cutoff:
-                path.unlink()
-        except OSError:
-            pass
 
 
 def append_audit(action: str, account: str, details: dict) -> None:

@@ -3,7 +3,7 @@
 Telethon treats a bare digit string as a phone number, so the documented
 "dialog id" form must become an int before get_entity(). Its memory cache is
 keyed by bare ids, and display names can match several session rows, so reads
-verify negative marked ids and preview commits verify the peer they showed.
+and writes verify negative marked ids and expected peers.
 """
 
 from collections.abc import Awaitable, Callable
@@ -128,7 +128,7 @@ async def resolve_input(
     *,
     expected_peer_id: int | None = None,
 ) -> Any:
-    """Resolve an input peer, checking negative marked ids and preview pinning."""
+    """Resolve an input peer, checking negative marked ids and expected peer id."""
     ref = parse(chat) if isinstance(chat, str) else chat
     peer = await tg.get_input_entity(ref)
     if isinstance(peer, types.TLObject):
@@ -136,7 +136,5 @@ async def resolve_input(
         if isinstance(ref, int) and ref < 0 and actual != ref:
             raise ValueError("resolved peer does not match the marked dialog id")
         if expected_peer_id is not None and actual != expected_peer_id:
-            raise PolicyError(
-                "target peer changed since its preview; make a new preview"
-            )
+            raise PolicyError("resolved peer did not match the expected target peer")
     return peer

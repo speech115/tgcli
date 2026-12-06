@@ -1,7 +1,7 @@
 """Everything that must hold before a session is opened.
 
 `prepare` normalizes and validates a parsed namespace in place: time bounds,
-the readonly gate, preview loading, and each command's own argument checks.
+the readonly gate, and each command's own argument checks.
 It either returns cleanly or fails closed — `parser.error` (SystemExit) for
 grammar-level mistakes, `TgcliError` for policy ones. No network, no config.
 
@@ -31,16 +31,12 @@ def prepare(parser: argparse.ArgumentParser, args, spec: Command) -> None:
     _prepare_session_role(args)
     _prepare_max_runtime(args)
     _enforce_gate(args, spec)
-    if spec.kind == "handshake":
-        from tgcli import preview_commit
-
-        preview_commit.prepare(parser, args)
     if spec.prepare is not None:
         spec.prepare(parser, args)
 
 
 def _enforce_gate(args, spec: Command) -> None:
-    """The readonly gate a command declares; handshakes gate their commit."""
+    """The readonly gate a command declares."""
     if not spec.gated(args):
         return
     if spec.gate == "telegram":
@@ -59,21 +55,9 @@ def _prepare_max_runtime(args) -> None:
         raise PolicyError("--timeout must be a positive finite number of seconds")
 
 
-def prepare_run(parser: argparse.ArgumentParser, args) -> None:
-    """Compile the script before any session work; `--write` is gated first.
-
-    Readonly refuses every script, not only `--write` ones: the script holds
-    the authorized client, so it can undo the write gate or read the session
-    key. The gate catches mistakes, not a hostile script.
-    """
-    if args.readonly or safety.readonly_env():
-        raise PolicyError(
-            "tg run is refused in readonly mode: a script holds the account's "
-            "authorized client"
-        )
-    from tgcli.commands import run as run_cmd
-
-    args.run_code = run_cmd.compile_source(args.script)
+def prepare_send(parser: argparse.ArgumentParser, args) -> None:
+    if args.text is None and args.file is None:
+        parser.error("send requires TEXT or --file PATH")
 
 
 def _prepare_session_role(args) -> None:

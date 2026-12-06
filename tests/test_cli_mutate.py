@@ -6,7 +6,6 @@ from telethon.errors import MessageNotModifiedError
 from tests.conftest import FakeClient, make_session_fake, ns
 from tgcli import safety
 from tgcli.cli import main
-from tgcli.errors import PolicyError
 
 SAMPLE = """
 default_account = "main"
@@ -61,9 +60,7 @@ class ConvergedEditClient(MutateClient):
     ):
         self.edited.append((chat, message_id, text))
         self.edited_entities.append(formatting_entities)
-        if len(self.edited) > 1:
-            raise MessageNotModifiedError(request=None)
-        return ns(id=message_id)
+        raise MessageNotModifiedError(request=None)
 
 
 def make_client():
@@ -79,17 +76,6 @@ def make_client():
     return MutateClient(messages=[message], entities={"@chan": ns(id=5, title="Chan")})
 
 
-def test_edit_preview_shows_old_and_new_text(config_env, monkeypatch, capsys):
-    client = make_client()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["edit", "@chan", "2", "new", "--preview", "--json"]) == 0
-
-    preview = json.loads(capsys.readouterr().out)
-    assert (preview["old_text"], preview["text"]) == ("old", "new")
-    assert client.edited == []
-
-
 @pytest.mark.parametrize(
     ("command", "arguments", "mutation"),
     [
@@ -98,22 +84,38 @@ def test_edit_preview_shows_old_and_new_text(config_env, monkeypatch, capsys):
     ],
 )
 @pytest.mark.parametrize("flag", ["--readonly", "TGCLI_READONLY", "TGCLI_NO_SEND"])
-def test_mutation_preview_is_allowed_by_mutation_gates(
-    config_env, monkeypatch, command, arguments, mutation, flag
+def test_mutations_are_blocked_by_gates(
+    config_env, monkeypatch, capsys, command, arguments, mutation, flag
 ):
     client = make_client()
     make_session_fake(monkeypatch, client)
     if flag.startswith("TGCLI_"):
         monkeypatch.setenv(flag, "1")
-        argv = [command, *arguments, "--preview"]
+        argv = [command, *arguments, "--json"]
     else:
-        argv = [flag, command, *arguments, "--preview"]
+        argv = [flag, command, *arguments, "--json"]
 
-    assert main(argv) == 0
+    assert main(argv) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "BLOCKED"
     assert getattr(client, mutation) == []
 
 
-def test_edit_preview_records_format(config_env, monkeypatch, capsys):
+def test_edit_updates_message_and_audits(config_env, monkeypatch, capsys):
+    client = make_client()
+    make_session_fake(monkeypatch, client)
+
+    assert main(["edit", "@chan", "2", "new", "--json"]) == 0
+
+    assert json.loads(capsys.readouterr().out) == {"message_id": 2}
+    assert client.edited == [("@chan", 2, "new")]
+    actions = [
+        json.loads(line)["action"]
+        for line in safety.audit_path().read_text().splitlines()
+    ]
+    assert actions == ["edit", "edit-result"]
+
+
+def test_edit_renders_html_format(config_env, monkeypatch, capsys):
     client = make_client()
     make_session_fake(monkeypatch, client)
 
@@ -126,66 +128,54 @@ def test_edit_preview_records_format(config_env, monkeypatch, capsys):
                 "до <tg-spoiler>секрет</tg-spoiler>",
                 "--format",
                 "html",
-                "--preview",
                 "--json",
             ]
         )
         == 0
     )
 
-    preview = json.loads(capsys.readouterr().out)
-    assert preview["format"] == "html"
-    assert client.edited == []
+    assert json.loads(capsys.readouterr().out) == {"message_id": 2}
+    assert client.edited == [("@chan", 2, "до секрет")]
+    assert len(client.edited_entities[0]) == 1
 
 
-def test_edit_commit_retry_converges_after_ambiguous_success(config_env, monkeypatch):
-    preview = safety.create_preview(
-        {
-            "kind": "edit",
-            "chat": "@chan",
-            "message_id": 2,
-            "old_text": "old",
-            "text": "new",
-        }
-    )
+def test_edit_treats_message_not_modified_as_success(config_env, monkeypatch, capsys):
     base = make_client()
     client = ConvergedEditClient(messages=base._messages, entities=base._entities)
     make_session_fake(monkeypatch, client)
-    original_append_audit = safety.append_audit
 
-    def fail_first_result_audit(action, account, details):
-        if action == "edit-result" and len(client.edited) == 1:
-            raise PolicyError("cannot write audit record: disk full")
-        original_append_audit(action, account, details)
-
-    monkeypatch.setattr(safety, "append_audit", fail_first_result_audit)
-
-    assert main(["edit", "--commit", preview["preview_id"]]) == 2
-    assert main(["edit", "--commit", preview["preview_id"]]) == 0
-    assert client.edited == [("@chan", 2, "new"), ("@chan", 2, "new")]
-    assert not (safety.previews_dir() / f"{preview['preview_id']}.json").exists()
+    assert main(["edit", "@chan", "2", "new", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"message_id": 2}
+    assert client.edited == [("@chan", 2, "new")]
 
 
-def test_delete_commit_revokes(config_env, monkeypatch, capsys):
-    preview = safety.create_preview(
-        {"kind": "delete", "chat": "@chan", "message_id": 2, "text": "old"}
-    )
+def test_delete_revokes_and_audits(config_env, monkeypatch, capsys):
     client = make_client()
     make_session_fake(monkeypatch, client)
 
-    assert main(["delete", "--commit", preview["preview_id"], "--json"]) == 0
+    assert main(["delete", "@chan", "2", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"message_id": 2}
     assert client.deleted == [("@chan", [2], True)]
+    actions = [
+        json.loads(line)["action"]
+        for line in safety.audit_path().read_text().splitlines()
+    ]
+    assert actions == ["delete", "delete-result"]
 
 
-def test_delete_commit_reports_unknown_dialog_as_not_found(
-    config_env, monkeypatch, capsys
-):
-    preview = safety.create_preview(
-        {"kind": "delete", "chat": "@gone", "message_id": 2, "text": "old"}
-    )
+def test_delete_reports_unknown_dialog_as_not_found(config_env, monkeypatch, capsys):
     base = make_client()
     client = UnknownPeerClient(messages=base._messages, entities=base._entities)
     make_session_fake(monkeypatch, client)
 
-    assert main(["delete", "--commit", preview["preview_id"], "--json"]) == 4
+    assert main(["delete", "@gone", "2", "--json"]) == 4
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "NOT_FOUND"
+
+
+def test_edit_reports_unknown_dialog_as_not_found(config_env, monkeypatch, capsys):
+    base = make_client()
+    client = UnknownPeerClient(messages=base._messages, entities=base._entities)
+    make_session_fake(monkeypatch, client)
+
+    assert main(["edit", "@gone", "2", "new", "--json"]) == 4
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "NOT_FOUND"

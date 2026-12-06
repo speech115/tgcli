@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from hypothesis import settings, strategies as st
-from hypothesis.stateful import Bundle, RuleBasedStateMachine, invariant, rule
+from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
@@ -55,86 +55,23 @@ def legacy_group(**overrides):
     return types.Chat(**values)
 
 
-def stored_preview():
-    return safety.create_preview(
-        {
-            "kind": "clone-init",
-            "source": "@source",
-            "account_user_id": 42,
-            "source_peer_id": 123,
-            "source_title": "Source channel",
-            "protected": True,
-            "approximate_message_count": 321,
-        }
-    )
+def linked_group(group_id=777, title="Source chat"):
+    return channel(group_id, title, broadcast=False, megagroup=True, forum=False)
 
 
-def test_clone_init_preview_reports_plan_without_mutation(
-    config_env, monkeypatch, capsys
-):
+@pytest.mark.parametrize("flag", ["--readonly", "TGCLI_READONLY", "TGCLI_NO_SEND"])
+def test_clone_init_is_blocked_by_mutation_gates(config_env, monkeypatch, capsys, flag):
     client = CloneInitClient()
     make_session_fake(monkeypatch, client)
+    if flag.startswith("TGCLI_"):
+        monkeypatch.setenv(flag, "1")
+        argv = ["clone", "init", "@source", "--json"]
+    else:
+        argv = [flag, "clone", "init", "@source", "--json"]
 
-    assert main(["clone", "init", "@source", "--json"]) == 0
-
-    result = json.loads(capsys.readouterr().out)
-    assert result["clone"]["source"] == {
-        "id": 123,
-        "title": "Source channel",
-        "kind": "broadcast",
-    }
-    assert result["clone"]["status"] == "planned"
-    assert result["clone"]["commit_required"] is True
-    assert result["approximate_message_count"] == 321
-    assert result["protected"] is True
-    assert result["preview_id"].startswith("p_")
-    assert result["peers_to_create"] == 1
-    assert [type(request) for request in client.requests] == [
-        functions.channels.GetFullChannelRequest
-    ]
-    assert client.session_mutation_safe is False
-
-
-def test_clone_init_preview_peers_to_create_two_with_linked_discussion(
-    config_env, monkeypatch, capsys
-):
-    client = CloneInitClient()
-    client.linked = linked_group()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["clone", "init", "@source", "--json"]) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["peers_to_create"] == 2
-
-
-def test_clone_init_preview_peers_to_create_one_with_no_comments(
-    config_env, monkeypatch, capsys
-):
-    client = CloneInitClient()
-    client.linked = linked_group()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["clone", "init", "@source", "--no-comments", "--json"]) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["peers_to_create"] == 1
-
-
-def test_clone_init_preview_peers_to_create_zero_when_destination_recorded(
-    config_env, monkeypatch, capsys
-):
-    clone_state = state.CloneState.new(
-        account_user_id=42, source_peer_id=123, source_title="Source channel"
-    )
-    clone_state.destination_peer_id = 999
-    state.save(clone_state)
-    client = CloneInitClient()
-    client.linked = linked_group()
-    client.destination = channel(999, "[Clone] Source channel", creator=True)
-    make_session_fake(monkeypatch, client)
-
-    assert main(["clone", "init", "@source", "--json"]) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["peers_to_create"] == 0
+    assert main(argv) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "BLOCKED"
+    assert client.requests == []
 
 
 @pytest.mark.parametrize(
@@ -151,7 +88,7 @@ def test_clone_init_preview_peers_to_create_zero_when_destination_recorded(
         (legacy_group(deactivated=True), "deactivated"),
     ],
 )
-def test_clone_init_preview_rejects_unsupported_source_kinds(
+def test_clone_init_rejects_unsupported_source_kinds(
     source, error, config_env, monkeypatch, capsys
 ):
     client = CloneInitClient()
@@ -163,20 +100,14 @@ def test_clone_init_preview_rejects_unsupported_source_kinds(
     assert error in capsys.readouterr().err
 
 
-def test_clone_init_commit_creates_and_records_destination(
-    config_env, monkeypatch, capsys
-):
+def test_clone_init_creates_and_records_destination(config_env, monkeypatch, capsys):
     client = CloneInitClient()
     make_session_fake(monkeypatch, client)
-    assert main(["clone", "init", "@source", "--json"]) == 0
-    preview_id = json.loads(capsys.readouterr().out)["preview_id"]
-    client.requests.clear()
 
-    assert main(["clone", "init", "@source", "--commit", preview_id, "--json"]) == 0
+    assert main(["clone", "init", "@source", "--json"]) == 0
 
     result = json.loads(capsys.readouterr().out)
     assert result["clone"]["status"] == "ready"
-    assert result["clone"]["commit_required"] is False
     assert result["clone"]["destination"] == {
         "id": 999,
         "title": "[Clone] Source channel",
@@ -211,16 +142,14 @@ def test_clone_init_commit_creates_and_records_destination(
     ]
 
 
-def test_clone_init_commit_creates_forum_destination(config_env, monkeypatch, capsys):
+def test_clone_init_creates_forum_destination(config_env, monkeypatch, capsys):
     client = CloneInitClient()
     client.source = channel(
         123, "Forum chat", broadcast=False, megagroup=True, forum=True
     )
     make_session_fake(monkeypatch, client)
-    assert main(["clone", "init", "@source", "--json"]) == 0
-    preview_id = json.loads(capsys.readouterr().out)["preview_id"]
 
-    assert main(["clone", "init", "@source", "--commit", preview_id, "--json"]) == 0
+    assert main(["clone", "init", "@source", "--json"]) == 0
 
     result = json.loads(capsys.readouterr().out)
     [created] = [
@@ -245,7 +174,7 @@ def test_clone_init_commit_creates_forum_destination(config_env, monkeypatch, ca
     ("stored_kind", "live_forum"),
     [("megagroup", True), ("forum", False)],
 )
-def test_clone_init_commit_blocks_source_kind_drift_without_state_or_mutation(
+def test_clone_init_blocks_source_kind_drift_without_state_or_mutation(
     stored_kind, live_forum, config_env, monkeypatch, capsys
 ):
     client = CloneInitClient()
@@ -260,12 +189,10 @@ def test_clone_init_commit_blocks_source_kind_drift_without_state_or_mutation(
     )
     state.save(clone_state)
     make_session_fake(monkeypatch, client)
-    assert main(["clone", "init", "@source", "--json"]) == 0
-    preview_id = json.loads(capsys.readouterr().out)["preview_id"]
     state_path = state.path_for(clone_state.clone_id)
     before = state_path.read_bytes()
 
-    assert main(["clone", "init", "@source", "--commit", preview_id, "--json"]) == 2
+    assert main(["clone", "init", "@source", "--json"]) == 2
 
     assert "source kind no longer matches" in capsys.readouterr().err
     assert state_path.read_bytes() == before
@@ -273,18 +200,14 @@ def test_clone_init_commit_blocks_source_kind_drift_without_state_or_mutation(
     assert not safety.audit_path().exists()
 
 
-def test_clone_init_commit_copies_nonempty_channel_description(
+def test_clone_init_copies_nonempty_channel_description(
     config_env, monkeypatch, capsys
 ):
     client = CloneInitClient()
     client.source_about = "Source description"
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
 
     capsys.readouterr()
     [request] = [
@@ -301,9 +224,7 @@ def test_clone_init_commit_copies_nonempty_channel_description(
     ]
 
 
-def test_clone_init_commit_tolerates_an_unchanged_description(
-    config_env, monkeypatch, capsys
-):
+def test_clone_init_tolerates_an_unchanged_description(config_env, monkeypatch, capsys):
     """Re-running init is the documented recovery path, and by then the
     description already matches — Telegram answers ChatAboutNotModified
     (live-proven). That is a no-op, not a failure."""
@@ -317,26 +238,18 @@ def test_clone_init_commit_tolerates_an_unchanged_description(
     client = UnchangedAboutClient()
     client.source_about = "Source description"
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
 
 
-def test_clone_init_commit_copies_private_dialog_profile(
-    config_env, monkeypatch, capsys
-):
+def test_clone_init_copies_private_dialog_profile(config_env, monkeypatch, capsys):
     client = CloneInitClient()
     client.source = user()
     client.source.photo = object()
     client.source_about = "Dialog bio"
     make_session_fake(monkeypatch, client)
-    assert main(["clone", "init", "@source", "--json"]) == 0
-    preview_id = json.loads(capsys.readouterr().out)["preview_id"]
 
-    assert main(["clone", "init", "@source", "--commit", preview_id, "--json"]) == 0
+    assert main(["clone", "init", "@source", "--json"]) == 0
 
     result = json.loads(capsys.readouterr().out)
     assert result["clone"]["source"] == {
@@ -356,15 +269,13 @@ def test_clone_init_commit_copies_private_dialog_profile(
     assert state.load(result["clone"]["id"]).source_kind == "dialog"
 
 
-def test_clone_init_commit_copies_basic_group_profile(config_env, monkeypatch, capsys):
+def test_clone_init_copies_basic_group_profile(config_env, monkeypatch, capsys):
     client = CloneInitClient()
     client.source = legacy_group()
     client.source_about = "Group description"
     make_session_fake(monkeypatch, client)
-    assert main(["clone", "init", "@source", "--json"]) == 0
-    preview_id = json.loads(capsys.readouterr().out)["preview_id"]
 
-    assert main(["clone", "init", "@source", "--commit", preview_id, "--json"]) == 0
+    assert main(["clone", "init", "@source", "--json"]) == 0
 
     result = json.loads(capsys.readouterr().out)
     assert client.destination.title == "[Clone] Legacy group"
@@ -386,12 +297,8 @@ def test_clone_init_avatar_download_failure_keeps_destination_retryable(
     client = MissingAvatarClient()
     client.source.photo = object()
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 2
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 2
 
     assert "avatar download failed" in capsys.readouterr().err
     saved = state.load(state.clone_id(42, 123, "broadcast"))
@@ -409,19 +316,11 @@ def test_clone_init_rerun_skips_unchanged_avatar(config_env, monkeypatch, capsys
     client.source.photo = SimpleNamespace(photo_id=555)
     make_session_fake(monkeypatch, client)
 
-    preview = stored_preview()
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
     capsys.readouterr()
     assert state.load(state.clone_id(42, 123, "broadcast")).avatar_for(123) == 555
 
-    preview = stored_preview()
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
     capsys.readouterr()
 
     edits = [
@@ -434,9 +333,7 @@ def test_clone_init_rerun_skips_unchanged_avatar(config_env, monkeypatch, capsys
     assert [record["action"] for record in audits].count("clone-init-avatar") == 1
 
 
-def test_clone_init_commit_adopts_half_created_marker_channel(
-    config_env, monkeypatch, capsys
-):
+def test_clone_init_adopts_half_created_marker_channel(config_env, monkeypatch, capsys):
     clone_state = state.CloneState.new(
         account_user_id=42, source_peer_id=123, source_title="Source channel"
     )
@@ -446,11 +343,7 @@ def test_clone_init_commit_adopts_half_created_marker_channel(
     client.destination = channel(999, clone_state.creation_marker, creator=True)
     make_session_fake(monkeypatch, client)
 
-    preview = stored_preview()
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
 
     result = json.loads(capsys.readouterr().out)
     assert result["clone"]["destination"]["id"] == 999
@@ -465,7 +358,7 @@ def test_clone_init_commit_adopts_half_created_marker_channel(
     assert state.load(clone_state.clone_id).destination_peer_id == 999
 
 
-def test_clone_init_commit_blocks_multiple_marker_matches_without_mutation(
+def test_clone_init_blocks_multiple_marker_matches_without_mutation(
     config_env, monkeypatch, capsys
 ):
     clone_state = state.CloneState.new(
@@ -485,20 +378,12 @@ def test_clone_init_commit_blocks_multiple_marker_matches_without_mutation(
 
     client = MultipleMarkersClient()
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 2
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 2
 
     assert "multiple channels" in capsys.readouterr().err
     assert client.requests == []
     assert not safety.audit_path().exists()
-
-
-def linked_group(group_id=777, title="Source chat"):
-    return channel(group_id, title, broadcast=False, megagroup=True, forum=False)
 
 
 def test_init_audits_the_discussion_title_edit_before_sending_it(
@@ -523,12 +408,8 @@ def test_init_audits_the_discussion_title_edit_before_sending_it(
     client = AuditProbeClient()
     client.linked = linked_group()
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
 
     assert client.audited_at_edit is not None
     assert client.audited_at_edit[-1] == "clone-init-discussion-title"
@@ -557,12 +438,8 @@ def test_plain_reinit_keeps_posts_only_clone_with_copied_posts(
     client.destination = channel(999, "[Clone] Source channel", creator=True)
     client.linked = linked_group()
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
 
     captured = capsys.readouterr()
     result = json.loads(captured.out)
@@ -611,22 +488,14 @@ def test_reinit_while_source_unlinked_keeps_copied_comments_loadable(
         forum=False,
     )
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["clone"]["comments"] == "none"
 
     assert main(["clone", "status", "@source", "--json"]) == 0
     capsys.readouterr()
 
     client.linked = linked_group()
-    preview = stored_preview()
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["clone"]["comments"] == "enabled"
     saved = state.load(clone_state.clone_id)
     assert saved.discussion_cursor == 12
@@ -656,11 +525,7 @@ def test_reinit_with_unreadable_group_after_copied_comments_stays_loadable(
     client.linked = linked_group()
     client.linked_history_error = telethon_errors.ChannelPrivateError(request=None)
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["clone"]["comments"] == "unavailable"
 
     saved = state.load(clone_state.clone_id)
@@ -678,19 +543,11 @@ def test_plain_reinit_upgrades_unavailable_clone_with_no_copied_posts(
     client.linked = linked_group()
     client.linked_history_error = telethon_errors.ChannelPrivateError(request=None)
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["clone"]["comments"] == "unavailable"
 
     client.linked_history_error = None
-    preview = stored_preview()
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
 
     result = json.loads(capsys.readouterr().out)
     assert result["clone"]["comments"] == "enabled"
@@ -703,12 +560,8 @@ def test_clone_init_mutes_created_peers_forever(config_env, monkeypatch, capsys)
     client = CloneInitClient()
     client.linked = linked_group()
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["ergonomics"] == {"muted": True, "folder": "added"}
     mutes = [
@@ -735,12 +588,8 @@ def test_clone_init_skips_mute_when_already_forever(config_env, monkeypatch, cap
     client = CloneInitClient()
     client.notify_mute_until = {999: MUTE_FOREVER_UNTIL}
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
     mutes = [
         item
         for item in client.requests
@@ -756,12 +605,8 @@ def test_clone_init_mute_failure_warns_and_keeps_exit_0(
     client = CloneInitClient()
     client.notify_error = RuntimeError("notify denied")
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
     captured = capsys.readouterr()
     result = json.loads(captured.out)
     assert result["ergonomics"]["muted"] is False
@@ -780,12 +625,8 @@ def test_clone_init_reuses_existing_clone_folder(config_env, monkeypatch, capsys
         )
     ]
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["ergonomics"]["folder"] == "added"
     [update] = [
@@ -818,12 +659,8 @@ def test_clone_init_folder_present_when_peers_already_included(
         )
     ]
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["ergonomics"]["folder"] == "present"
     assert not any(
@@ -836,19 +673,15 @@ def test_clone_init_folder_unavailable_on_rpc_failure(config_env, monkeypatch, c
     client = CloneInitClient()
     client.folder_error = RuntimeError("filters denied")
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 0
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 0
     captured = capsys.readouterr()
     result = json.loads(captured.out)
     assert result["ergonomics"]["folder"] == "unavailable"
     assert "warning: clone folder unavailable" in captured.err
 
 
-def test_clone_init_commit_no_comments_creates_one_peer_and_disables(
+def test_clone_init_no_comments_creates_one_peer_and_disables(
     config_env, monkeypatch, capsys
 ):
     client = CloneInitClient()
@@ -856,9 +689,6 @@ def test_clone_init_commit_no_comments_creates_one_peer_and_disables(
     make_session_fake(monkeypatch, client)
 
     assert main(["clone", "init", "@source", "--no-comments", "--json"]) == 0
-    preview_id = json.loads(capsys.readouterr().out)["preview_id"]
-
-    assert main(["clone", "init", "@source", "--commit", preview_id, "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["clone"]["comments"] == "disabled"
     creates = [
@@ -896,10 +726,7 @@ def test_clone_init_no_comments_over_enabled_is_policy_error(
     client.linked = linked_group()
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "init", "@source", "--no-comments", "--json"]) == 0
-    preview_id = json.loads(capsys.readouterr().out)["preview_id"]
-
-    assert main(["clone", "init", "@source", "--commit", preview_id, "--json"]) == 2
+    assert main(["clone", "init", "@source", "--no-comments", "--json"]) == 2
     err = capsys.readouterr().err.casefold()
     assert "no-comments" in err or "disabled" in err or "comments" in err
 
@@ -927,10 +754,7 @@ def test_clone_init_no_comments_over_paused_comments_is_policy_error(
     client.destination = channel(999, "[Clone] Source channel", creator=True)
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "init", "@source", "--no-comments", "--json"]) == 0
-    preview_id = json.loads(capsys.readouterr().out)["preview_id"]
-
-    assert main(["clone", "init", "@source", "--commit", preview_id, "--json"]) == 2
+    assert main(["clone", "init", "@source", "--no-comments", "--json"]) == 2
     assert "--no-comments" in capsys.readouterr().err
     saved = state.load(clone_state.clone_id)
     assert saved.comments == "none"
@@ -940,7 +764,7 @@ def test_clone_init_no_comments_over_paused_comments_is_policy_error(
 def test_init_rejects_a_discussion_marker_matching_multiple_groups(
     config_env, monkeypatch, capsys
 ):
-    """Two dialogs titled with the discussion marker: PolicyError, exit 4."""
+    """Two dialogs titled with the discussion marker: PolicyError, exit 2."""
     clone_state = state.CloneState.new(
         account_user_id=42, source_peer_id=123, source_title="Source channel"
     )
@@ -968,12 +792,8 @@ def test_init_rejects_a_discussion_marker_matching_multiple_groups(
     client.destination = channel(999, "Source channel", creator=True)
     client.linked = linked_group()
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 2
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 2
 
     assert "multiple" in capsys.readouterr().err
     saved = state.load(clone_state.clone_id)
@@ -992,39 +812,19 @@ def _write_unreadable_state():
     return cid, path
 
 
-def test_clone_init_commit_without_replace_hints_replace_on_unreadable_state(
+def test_clone_init_without_replace_hints_replace_on_unreadable_state(
     config_env, monkeypatch, capsys
 ):
     _, path = _write_unreadable_state()
     client = CloneInitClient()
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    assert (
-        main(["clone", "init", "@source", "--commit", preview["preview_id"], "--json"])
-        == 2
-    )
+    assert main(["clone", "init", "@source", "--json"]) == 2
 
     err = capsys.readouterr().err
     assert "--replace" in err
     assert path.read_bytes() == CORRUPT_DB
     assert client.requests == []
-
-
-def test_clone_init_preview_reports_supersede_for_unreadable_state(
-    config_env, monkeypatch, capsys
-):
-    _write_unreadable_state()
-    client = CloneInitClient()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["clone", "init", "@source", "--replace", "--json"]) == 0
-
-    result = json.loads(capsys.readouterr().out)
-    assert result["supersede"] == {"existing": True, "readable": False, "replace": True}
-    assert [type(request) for request in client.requests] == [
-        functions.channels.GetFullChannelRequest
-    ]
 
 
 class _TitleFailsOnce(CloneInitClient):
@@ -1056,12 +856,12 @@ def _creations(client):
 
 
 @pytest.mark.parametrize("previous", ["readable", "unreadable", "none"])
-def test_clone_init_replace_commit_retry_resumes_its_own_destination(
+def test_clone_init_replace_then_retry_resumes_its_own_destination(
     config_env, monkeypatch, capsys, previous
 ):
-    """A `--replace` commit that failed after creating the new destination is
-    re-committed with the same preview (H3): it must resume that destination,
-    not archive it and create a second channel."""
+    """A `--replace` init that failed after creating the new destination is
+    resumed by a plain `clone init` without archiving it or creating a second
+    channel."""
     cid = state.clone_id(42, 123, "broadcast")
     if previous == "readable":
         old = state.CloneState.new(
@@ -1074,15 +874,13 @@ def test_clone_init_replace_commit_retry_resumes_its_own_destination(
         _write_unreadable_state()
     client = _TitleFailsOnce()
     make_session_fake(monkeypatch, client)
-    assert main(["clone", "init", "@source", "--replace", "--json"]) == 0
-    preview_id = json.loads(capsys.readouterr().out)["preview_id"]
 
-    assert main(["clone", "init", "@source", "--commit", preview_id, "--json"]) == 1
+    assert main(["clone", "init", "@source", "--replace", "--json"]) == 1
     capsys.readouterr()
     assert len(_creations(client)) == 1
     marker = state.load(cid).creation_marker
 
-    assert main(["clone", "init", "@source", "--commit", preview_id, "--json"]) == 0
+    assert main(["clone", "init", "@source", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
 
     assert result["clone"]["destination"]["id"] == 999
@@ -1094,24 +892,21 @@ def test_clone_init_replace_commit_retry_resumes_its_own_destination(
     assert len(archived) == (0 if previous == "none" else 1)
 
 
-def test_clone_init_commit_refuses_while_another_run_holds_the_clone(
+def test_clone_init_refuses_while_another_run_holds_the_clone(
     config_env, monkeypatch, capsys
 ):
-    """A sync on another session role owns the slot: the commit leg must not
-    create, rename, or re-shape the destination underneath it."""
+    """A sync on another session role owns the slot: init must not create,
+    rename, or re-shape the destination underneath it."""
     import fcntl
 
     client = CloneInitClient()
     make_session_fake(monkeypatch, client)
-    assert main(["clone", "init", "@source", "--json"]) == 0
-    preview = json.loads(capsys.readouterr().out)
-    client.requests.clear()
-    clone_id = preview["clone"]["id"]
+    clone_id = state.clone_id(42, 123, "broadcast")
     state.clones_dir().mkdir(parents=True, exist_ok=True)
     holder = (state.clones_dir() / f"{clone_id}.lock").open("w")
     fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
     try:
-        argv = ["clone", "init", "@source", "--commit", preview["preview_id"]]
+        argv = ["clone", "init", "@source"]
         assert main([*argv, "--json"]) == 2
     finally:
         holder.close()
@@ -1143,13 +938,9 @@ class _FlakyTitles(CloneInitClient):
 
 
 class CloneInitReplaceMachine(RuleBasedStateMachine):
-    """Previews with or without
-    `--replace`, commits Telegram may cut short after the destination
-    exists, and retries of any of them. Each preview creates at most one
-    destination however often it is re-committed, and the slot always
-    loads."""
-
-    previews = Bundle("previews")
+    """Direct `clone init` with or without `--replace`, interrupted after the
+    destination exists, and retries. Plain `clone init` never creates a second
+    destination once one is recorded, and the slot always loads."""
 
     def __init__(self):
         super().__init__()
@@ -1162,7 +953,6 @@ class CloneInitReplaceMachine(RuleBasedStateMachine):
         self.patch.delenv("TGCLI_READONLY", raising=False)
         self.client = _FlakyTitles()
         make_session_fake(self.patch, self.client)
-        self.created_by: dict[str, int] = {}
 
     def _quiet(self, argv) -> int:
         with (
@@ -1173,24 +963,22 @@ class CloneInitReplaceMachine(RuleBasedStateMachine):
         self.last_out = out.getvalue()
         return code
 
-    @rule(target=previews, replace=st.booleans())
-    def preview(self, replace):
-        argv = ["clone", "init", "@source", "--json"]
-        assert self._quiet(argv + (["--replace"] if replace else [])) == 0
-        return json.loads(self.last_out)["preview_id"]
-
-    @rule(preview_id=previews, fail_title=st.booleans())
-    def commit(self, preview_id, fail_title):
+    @rule(replace=st.booleans(), fail_title=st.booleans())
+    def init(self, replace, fail_title):
         self.client.fail_title = fail_title
-        before = len(_creations(self.client))
-        self._quiet(["clone", "init", "@source", "--commit", preview_id, "--json"])
+        before_state = state.load(state.clone_id(42, 123, "broadcast"))
+        before_creations = len(_creations(self.client))
+        argv = ["clone", "init", "@source", "--json"]
+        if replace:
+            argv.append("--replace")
+        self._quiet(argv)
         self.client.fail_title = False
-        made = len(_creations(self.client)) - before
-        self.created_by[preview_id] = self.created_by.get(preview_id, 0) + made
-
-    @invariant()
-    def each_preview_creates_at_most_one_destination(self):
-        assert all(count <= 1 for count in self.created_by.values())
+        if (
+            not replace
+            and before_state is not None
+            and before_state.destination_peer_id is not None
+        ):
+            assert len(_creations(self.client)) == before_creations
 
     @invariant()
     def the_slot_always_loads(self):
@@ -1237,11 +1025,8 @@ def test_clone_init_ergonomics_does_not_swallow_flood_or_dead_session(
     monkeypatch.delenv("TGCLI_READONLY", raising=False)
     client = FailingErgonomics()
     make_session_fake(monkeypatch, client)
-    preview = stored_preview()
 
-    code = main(
-        ["clone", "init", "@source", "--commit", preview["preview_id"], "--json"]
-    )
+    code = main(["clone", "init", "@source", "--json"])
 
     assert code == expected_exit
     payload = json.loads(capsys.readouterr().out)
