@@ -176,6 +176,9 @@ def test_only_short_reads_go_to_a_keeper(env, monkeypatch, started, argv):
     ("argv", "expected"),
     [
         (["read", "chat"], (None, None)),
+        (["media", "manifest", "@chan"], (None, None)),
+        (["--account", "other", "media", "manifest", "@chan"], ("other", None)),
+        (["media", "download", "@chan"], None),
         (["--account", "other", "--json", "read", "chat"], ("other", None)),
         (["--timeout", "5", "search", "--all", "x"], (None, None)),
         (["read", "chat", "--account=other"], ("other", None)),
@@ -199,6 +202,8 @@ def test_target_reads_the_session_flags_wherever_they_stand(argv, expected):
         (["read", "chat", "--timeout=2.5"], 2.5),
         (["--timeout", "0", "read", "chat"], None),
         (["--timeout", "inf", "read", "chat"], None),
+        (["media", "manifest", "@chan"], None),
+        (["--timeout", "12", "media", "manifest", "@chan"], 12.0),
     ],
 )
 def test_target_reads_the_timeout_the_command_will_use(argv, timeout):
@@ -409,3 +414,81 @@ def test_a_keeper_that_cannot_start_leaves_the_command_to_this_process(
 def test_an_unknown_account_is_left_to_the_command_to_report(env, started):
     assert keep.try_kept(["--account", "nobody", "--json", "dialogs"]) is None
     assert started == []
+
+
+def test_concurrent_kept_reads_overlap_without_mixing_output(env, monkeypatch, started):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    class ConcurrentDialogsClient(ConnectingClient):
+        def __init__(self, dialogs):
+            super().__init__(dialogs=dialogs)
+            self.in_flight = 0
+            self.max_in_flight = 0
+            self._both_entered = asyncio.Event()
+
+        async def iter_dialogs(self, *args, **kwargs):
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            if self.in_flight >= 2:
+                self._both_entered.set()
+            try:
+                await asyncio.wait_for(self._both_entered.wait(), timeout=2.0)
+                async for row in super().iter_dialogs(*args, **kwargs):
+                    yield row
+            finally:
+                self.in_flight -= 1
+
+    client = ConcurrentDialogsClient(dialogs=[dialog("Alice", 1), dialog("Bob", 2)])
+    install(monkeypatch, client)
+    keeper = Keeper().start()
+    started.append(keeper)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_fut = pool.submit(
+            keep.ask, "main", request(["--json", "dialogs", "--limit", "1"])
+        )
+        second_fut = pool.submit(
+            keep.ask, "main", request(["--json", "dialogs", "--limit", "2"])
+        )
+        first = first_fut.result(timeout=5)
+        second = second_fut.result(timeout=5)
+
+    assert client.max_in_flight == 2
+    assert first["exit_code"] == 0 and second["exit_code"] == 0
+    assert [d["name"] for d in json.loads(first["stdout"])["dialogs"]] == ["Alice"]
+    assert [d["name"] for d in json.loads(second["stdout"])["dialogs"]] == [
+        "Alice",
+        "Bob",
+    ]
+
+
+def test_media_manifest_goes_through_the_keeper(env, monkeypatch, started, capsys):
+    class ManifestClient(ConnectingClient):
+        async def get_entity(self, chat):
+            return ns(id=42, title="Chan", username="chan")
+
+        async def iter_messages(self, entity, limit=None, wait_time=None):
+            yield ns(
+                id=10,
+                date=dt.datetime(2026, 11, 9, 12, 0, tzinfo=dt.UTC),
+                media=ns(photo=object()),
+                photo=object(),
+                video=None,
+                voice=None,
+                audio=None,
+                document=None,
+                sticker=None,
+                gif=None,
+                file=ns(size=123, mime_type="image/jpeg", name="a.jpg"),
+            )
+
+    client = ManifestClient()
+    install(monkeypatch, client)
+
+    assert keep.try_kept(["--json", "media", "manifest", "@chan"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["count"] == 1
+    assert payload["items"][0]["message_id"] == 10
+    assert len(started) == 1
+    assert client.connects == 1

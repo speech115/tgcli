@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
+from contextvars import ContextVar
 
 FLOOD_SLEEP_THRESHOLD = 30
 FLOOD_MAX_RETRIES = 2
@@ -160,24 +161,22 @@ async def paged[T](
             await pace.wait()
 
 
-_cap: float | None = None
-_started = 0.0
+_cap_var: ContextVar[float | None] = ContextVar("tgcli_pace_cap", default=None)
+_started_var: ContextVar[float] = ContextVar("tgcli_pace_started", default=0.0)
 
 
 def reset(cap: float | None = None) -> None:
     """Start this invocation's `--max-runtime` clock; ``None`` is no cap."""
-    global _cap, _started, _flood_epoch, _last_flood_seconds
-    _cap = cap
-    _started = time.monotonic()
-    _flood_epoch = 0
-    _last_flood_seconds = 0.0
+    _cap_var.set(cap)
+    _started_var.set(time.monotonic())
 
 
 def remaining() -> float | None:
     """Seconds left under `--max-runtime`, or ``None`` when no cap is set."""
-    if _cap is None:
+    cap = _cap_var.get()
+    if cap is None:
         return None
-    return _cap - (time.monotonic() - _started)
+    return cap - (time.monotonic() - _started_var.get())
 
 
 class CapReached(Exception):

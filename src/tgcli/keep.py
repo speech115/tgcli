@@ -33,7 +33,11 @@ from pathlib import Path
 from tgcli.config import Account, load_config, resolve_account, validate_role_name
 from tgcli.state_paths import ensure_state_dir, state_dir
 
-KEPT = frozenset({"dialogs", "read", "search", "message", "info", "resolve"})
+KEPT = frozenset(
+    {"dialogs", "read", "search", "message", "info", "resolve", "media manifest"}
+)
+_KEPT_GROUPS = frozenset(cmd.split()[0] for cmd in KEPT if " " in cmd)
+_NO_DEFAULT_TIMEOUT = frozenset({"media manifest"})
 HOOK_ARGV = ["hook", "claude-code"]
 
 DEFAULT_IDLE_SECONDS = 300
@@ -203,6 +207,7 @@ def target(argv: list[str]) -> Target | None:
         return None
     chosen: dict[str, str] = {}
     command = None
+    subcommand = None
     index = 0
     while index < len(head):
         name, has_value, value = head[index].partition("=")
@@ -213,17 +218,28 @@ def target(argv: list[str]) -> Target | None:
                     return None
                 value = head[index]
             chosen[name] = value
-        elif command is None and not name.startswith("-"):
-            command = name
+        elif not name.startswith("-"):
+            if command is None:
+                command = name
+            elif command in _KEPT_GROUPS and subcommand is None:
+                subcommand = name
         index += 1
-    if command not in KEPT:
+    matched = (
+        f"{command} {subcommand}"
+        if command in _KEPT_GROUPS and subcommand is not None
+        else command
+    )
+    if matched not in KEPT:
         return None
-    try:
-        timeout = float(chosen.get("--timeout", DEFAULT_TIMEOUT_SECONDS))
-    except ValueError:
-        return None
-    if not math.isfinite(timeout) or timeout <= 0:
-        timeout = None
+    if "--timeout" not in chosen and matched in _NO_DEFAULT_TIMEOUT:
+        timeout: float | None = None
+    else:
+        try:
+            timeout = float(chosen.get("--timeout", DEFAULT_TIMEOUT_SECONDS))
+        except ValueError:
+            return None
+        if not math.isfinite(timeout) or timeout <= 0:
+            timeout = None
     return Target(
         chosen.get("--account"), chosen.get("--session-role"), timeout, "--json" in head
     )

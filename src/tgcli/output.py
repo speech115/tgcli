@@ -1,10 +1,80 @@
 """The only module allowed to write to stdout and stderr."""
 
+import contextlib
 import json
 import sys
+import threading
+from collections.abc import Generator
+from typing import IO
 
 from tgcli.errors import TgcliError
 from tgcli.formatting import mask_phones_in_text
+
+_SENTINEL = object()
+
+
+class _ThreadLocalStream:
+    """Proxy for a standard stream whose target can be scoped per thread."""
+
+    def __init__(self, fallback: IO[str]) -> None:
+        self._fallback = fallback
+        self._local = threading.local()
+
+    def _current(self) -> IO[str]:
+        return getattr(self._local, "stream", self._fallback)
+
+    def __getattr__(self, name: str):
+        return getattr(self._current(), name)
+
+
+@contextlib.contextmanager
+def thread_local_streams() -> Generator[None]:
+    """Install thread-local proxies on sys.stdout/stderr/stdin."""
+    orig_out, orig_err, orig_in = sys.stdout, sys.stderr, sys.stdin
+    if not isinstance(orig_out, _ThreadLocalStream):
+        sys.stdout = _ThreadLocalStream(orig_out)  # type: ignore[assignment]
+    if not isinstance(orig_err, _ThreadLocalStream):
+        sys.stderr = _ThreadLocalStream(orig_err)  # type: ignore[assignment]
+    if not isinstance(orig_in, _ThreadLocalStream):
+        sys.stdin = _ThreadLocalStream(orig_in)  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        sys.stdout, sys.stderr, sys.stdin = orig_out, orig_err, orig_in
+
+
+@contextlib.contextmanager
+def _redirect(attr: str, stream: IO[str]) -> Generator[None]:
+    current = getattr(sys, attr)
+    if isinstance(current, _ThreadLocalStream):
+        previous = getattr(current._local, "stream", _SENTINEL)
+        current._local.stream = stream
+        try:
+            yield
+        finally:
+            if previous is _SENTINEL:
+                delattr(current._local, "stream")
+            else:
+                current._local.stream = previous
+        return
+    setattr(sys, attr, stream)
+    try:
+        yield
+    finally:
+        setattr(sys, attr, current)
+
+
+def redirect_stdout(stream: IO[str]) -> contextlib.AbstractContextManager[None]:
+    return _redirect("stdout", stream)
+
+
+def redirect_stderr(stream: IO[str]) -> contextlib.AbstractContextManager[None]:
+    return _redirect("stderr", stream)
+
+
+def redirect_stdin(stream: IO[str]) -> contextlib.AbstractContextManager[None]:
+    return _redirect("stdin", stream)
+
 
 _CONTROLS = dict.fromkeys(
     [*range(0x00, 0x20), 0x7F, *range(0x80, 0xA0)],
