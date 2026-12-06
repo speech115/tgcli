@@ -440,7 +440,14 @@ async def download_media(
         _, target = await resolve_message(tg, source, account_alias, codec=codec)
     with download_lock(source):
         return await _download_target(
-            tg, source, target, output=output, parallel=parallel, progress=progress
+            tg,
+            source,
+            target,
+            output=output,
+            parallel=parallel,
+            progress=progress,
+            account_alias=account_alias,
+            codec=codec,
         )
 
 
@@ -452,6 +459,8 @@ async def _download_target(
     output: str | None,
     parallel: int,
     progress,
+    account_alias: str = "",
+    codec: str | None = None,
 ) -> dict:
     if source.story_id is not None:
         fallback_id = source.story_id
@@ -482,6 +491,10 @@ async def _download_target(
     def checkpoint(current: int) -> None:
         _write_state(state_path, source, destination, target, current)
 
+    async def _refresh_media():
+        _, fresh = await resolve_message(tg, source, account_alias, codec=codec)
+        return fresh.media
+
     if isinstance(size, int) and streams > 1:
         current = await download_resumable_windowed(
             tg,
@@ -492,6 +505,7 @@ async def _download_target(
             parallel=streams,
             checkpoint=checkpoint,
             progress=progress,
+            refresh_media=_refresh_media,
         )
     else:
         current = await download_resumable(
@@ -502,6 +516,7 @@ async def _download_target(
             size=target.size,
             checkpoint=checkpoint,
             progress=progress,
+            refresh_media=_refresh_media,
         )
 
     if target.size is not None and current != target.size:

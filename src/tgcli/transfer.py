@@ -7,13 +7,15 @@ import contextlib
 import fcntl
 import hashlib
 import os
-from collections.abc import Callable, Coroutine, Generator, Iterable
+from collections.abc import Awaitable, Callable, Coroutine, Generator, Iterable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from telethon import helpers, utils
+from telethon import TelegramClient, errors as telethon_errors, helpers, utils
+from telethon.network import MTProtoSender
 from telethon.tl import functions, types
+from telethon.tl.alltlobjects import LAYER
 
 from tgcli import pace, tg_errors
 from tgcli.errors import ConfigError
@@ -22,6 +24,9 @@ from tgcli.state_paths import ensure_parent_dir, restrict_file
 CHUNK_SIZE = 512 * 1024
 CLONE_TRANSFER_PARALLEL = 4
 PROGRESS_EVERY_CHUNKS = 16
+MAX_FILE_REF_REFRESHES = 2
+MULTI_CONN_THRESHOLD = 10 * 1024 * 1024
+MULTI_CONN_MAX_SENDERS = 4
 
 
 def _photo_with_largest_size_last(media):
@@ -147,6 +152,7 @@ async def download_resumable(
     checkpoint: Callable[[int], None],
     progress: Callable[[int, int | None], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
+    refresh_media: Callable[[], Awaitable[Any]] | None = None,
 ) -> int:
     """Append ``media`` into ``part`` from ``offset``; return the bytes on disk.
 
@@ -161,7 +167,10 @@ async def download_resumable(
     the transfer finished or raised. The caller owns what that record looks
     like and what makes it valid to resume from; this owns only the loop.
     ``should_stop``, checked after every chunk, ends the loop early; the
-    bytes so far are checkpointed like any other exit.
+    bytes so far are checkpointed like any other exit. When Telegram answers
+    ``FileReferenceExpiredError`` and ``refresh_media`` is provided, the media
+    handle is refreshed up to ``MAX_FILE_REF_REFRESHES`` times and the loop
+    resumes from ``current``.
     """
     ensure_parent_dir(part)
     flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if offset else os.O_TRUNC)
@@ -171,24 +180,33 @@ async def download_resumable(
         current = offset
         chunks_since_checkpoint = 0
         chunks_since_progress = 0
+        refreshes = 0
         try:
-            async for chunk in tg.iter_download(
-                media, offset=offset, request_size=CHUNK_SIZE
-            ):
-                handle.write(bytes(chunk))
-                current = handle.tell()
-                chunks_since_checkpoint += 1
-                chunks_since_progress += 1
-                if chunks_since_checkpoint >= CHECKPOINT_EVERY_CHUNKS:
-                    _record(handle, checkpoint, current)
-                    chunks_since_checkpoint = 0
-                if progress is not None and chunks_since_progress >= (
-                    PROGRESS_EVERY_CHUNKS
-                ):
-                    progress(current, size)
-                    chunks_since_progress = 0
-                if should_stop is not None and should_stop():
+            while True:
+                try:
+                    async for chunk in tg.iter_download(
+                        media, offset=current, request_size=CHUNK_SIZE
+                    ):
+                        handle.write(bytes(chunk))
+                        current = handle.tell()
+                        chunks_since_checkpoint += 1
+                        chunks_since_progress += 1
+                        if chunks_since_checkpoint >= CHECKPOINT_EVERY_CHUNKS:
+                            _record(handle, checkpoint, current)
+                            chunks_since_checkpoint = 0
+                        if progress is not None and chunks_since_progress >= (
+                            PROGRESS_EVERY_CHUNKS
+                        ):
+                            progress(current, size)
+                            chunks_since_progress = 0
+                        if should_stop is not None and should_stop():
+                            break
                     break
+                except telethon_errors.FileReferenceExpiredError:
+                    if refresh_media is None or refreshes >= MAX_FILE_REF_REFRESHES:
+                        raise
+                    refreshes += 1
+                    media = await refresh_media()
         except BaseException:
             with contextlib.suppress(Exception):
                 _record(handle, checkpoint, current)
@@ -203,6 +221,99 @@ class _StopRequested(Exception):
     """A worker saw ``should_stop``; the windowed download ends cleanly."""
 
 
+class _FallbackSingleSender(Exception):
+    """Multi-connection transfer needs Telethon's single-sender fallback."""
+
+
+def _supports_multi_conn(tg: Any) -> bool:
+    return isinstance(tg, TelegramClient)
+
+
+def _file_location(media: Any) -> tuple[int | None, Any]:
+    try:
+        info = utils._get_file_info(media)
+    except Exception:
+        return None, None
+    dc_id = getattr(info, "dc_id", None)
+    location = getattr(info, "location", None)
+    if not isinstance(dc_id, int) or location is None:
+        return None, None
+    return dc_id, location
+
+
+async def _open_dc_sender(tg: Any, dc_id: int) -> Any:
+    """Open an independent TCP MTProtoSender bound to ``dc_id``."""
+    if dc_id != getattr(tg.session, "dc_id", None):
+        return await tg._create_exported_sender(dc_id)
+    dc = await tg._get_dc(dc_id)
+    sender = MTProtoSender(tg.session.auth_key, loggers=tg._log)
+    await sender.connect(
+        tg._connection(
+            dc.ip_address,
+            dc.port,
+            dc.id,
+            loggers=tg._log,
+            proxy=tg._proxy,
+            local_addr=tg._local_addr,
+        )
+    )
+    try:
+        init_req = tg._init_request
+        await sender.send(
+            functions.InvokeWithLayerRequest(
+                LAYER,
+                functions.InitConnectionRequest(
+                    api_id=init_req.api_id,
+                    device_model=init_req.device_model,
+                    system_version=init_req.system_version,
+                    app_version=init_req.app_version,
+                    system_lang_code=init_req.system_lang_code,
+                    lang_pack=init_req.lang_pack,
+                    lang_code=init_req.lang_code,
+                    query=functions.help.GetConfigRequest(),
+                ),
+            )
+        )
+    except BaseException:
+        with contextlib.suppress(Exception):
+            await sender.disconnect()
+        raise
+    return sender
+
+
+async def _close_senders(senders: list[Any]) -> None:
+    if not senders:
+        return
+    await asyncio.gather(
+        *(sender.disconnect() for sender in senders),
+        return_exceptions=True,
+    )
+
+
+async def _open_sender_pool(tg: Any, dc_id: int, count: int) -> list[Any]:
+    results = await asyncio.gather(
+        *(_open_dc_sender(tg, dc_id) for _ in range(count)),
+        return_exceptions=True,
+    )
+    opened: list[Any] = []
+    abort_exc: BaseException | None = None
+    failed = False
+    for item in results:
+        if isinstance(item, BaseException):
+            failed = True
+            if isinstance(item, tg_errors.RUN_ABORTING_ERRORS) and abort_exc is None:
+                abort_exc = item
+        else:
+            opened.append(item)
+    if abort_exc is not None:
+        await _close_senders(opened)
+        raise abort_exc
+    if failed or len(opened) < 2:
+        await _close_senders(opened)
+        return []
+    return opened
+
+
 async def download_resumable_windowed(
     tg,
     media,
@@ -214,16 +325,18 @@ async def download_resumable_windowed(
     checkpoint: Callable[[int], None],
     progress: Callable[[int, int | None], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
+    refresh_media: Callable[[], Awaitable[Any]] | None = None,
 ) -> int:
     """:func:`download_resumable` with ``parallel`` chunk requests in flight.
 
-    Workers stride over the chunks after ``offset`` on one exported sender
-    (Telethon borrows a single connection per DC) and write each chunk at its
-    own offset. Only the contiguous prefix of finished chunks is ever
-    checkpointed, so the resume contract is the serial one: the next run
-    truncates the part file to the checkpoint and fetches the rest again. A
-    flood or any other error on one worker cancels the others, records the
-    prefix and re-raises, so every stream pauses together.
+    For large files (at least ``MULTI_CONN_THRESHOLD``) on a real
+    ``TelegramClient``, workers open up to ``MULTI_CONN_MAX_SENDERS`` separate
+    TCP connections to the file's DC so chunks stream over parallel sockets.
+    Smaller files, fake test clients, CDN redirects, and DC migrations fall
+    back to Telethon's ``iter_download`` transparently. Only the contiguous
+    prefix of finished chunks is ever checkpointed, so the resume contract is
+    the serial one. A flood or any other error on one worker cancels the
+    others, records the prefix and re-raises, so every stream pauses together.
     """
     if offset % CHUNK_SIZE:
         return await download_resumable(
@@ -235,6 +348,7 @@ async def download_resumable_windowed(
             checkpoint=checkpoint,
             progress=progress,
             should_stop=should_stop,
+            refresh_media=refresh_media,
         )
     media = _photo_with_largest_size_last(media)
     ensure_parent_dir(part)
@@ -243,7 +357,6 @@ async def download_resumable_windowed(
     os.ftruncate(descriptor, offset)
     remaining_chunks = max(1, (size - offset + CHUNK_SIZE - 1) // CHUNK_SIZE)
     workers = max(1, min(parallel, remaining_chunks))
-    stride = workers * CHUNK_SIZE
     finished: dict[int, int] = {}
     prefix = offset
     chunks_since_checkpoint = 0
@@ -253,54 +366,146 @@ async def download_resumable_windowed(
         os.fsync(descriptor)
         checkpoint(prefix)
 
-    async def worker(index: int) -> None:
+    def write_chunk(position: int, data: bytes) -> None:
         nonlocal prefix, chunks_since_checkpoint, chunks_since_progress
-        position = offset + index * CHUNK_SIZE
+        os.pwrite(descriptor, data, position)
+        finished[position] = len(data)
+        while prefix in finished:
+            prefix += finished.pop(prefix)
+        chunks_since_checkpoint += 1
+        chunks_since_progress += 1
+        if chunks_since_checkpoint >= CHECKPOINT_EVERY_CHUNKS:
+            record()
+            chunks_since_checkpoint = 0
+        if progress is not None and chunks_since_progress >= PROGRESS_EVERY_CHUNKS:
+            progress(prefix, size)
+            chunks_since_progress = 0
+        if should_stop is not None and should_stop():
+            raise _StopRequested
+
+    async def iter_worker(
+        index: int, start_offset: int, worker_count: int, cur_media: Any
+    ) -> None:
+        stride = worker_count * CHUNK_SIZE
+        position = start_offset + index * CHUNK_SIZE
         if position >= size:
             return
         async for chunk in tg.iter_download(
-            media, offset=position, stride=stride, request_size=CHUNK_SIZE
+            cur_media, offset=position, stride=stride, request_size=CHUNK_SIZE
         ):
             data = bytes(chunk)
             if not data:
                 return
-            os.pwrite(descriptor, data, position)
-            finished[position] = len(data)
-            while prefix in finished:
-                prefix += finished.pop(prefix)
-            chunks_since_checkpoint += 1
-            chunks_since_progress += 1
-            if chunks_since_checkpoint >= CHECKPOINT_EVERY_CHUNKS:
-                record()
-                chunks_since_checkpoint = 0
-            if progress is not None and chunks_since_progress >= PROGRESS_EVERY_CHUNKS:
-                progress(prefix, size)
-                chunks_since_progress = 0
-            if should_stop is not None and should_stop():
-                raise _StopRequested
+            write_chunk(position, data)
             position += stride
             if position >= size or len(data) < CHUNK_SIZE:
                 return
 
+    async def pool_worker(
+        index: int,
+        start_offset: int,
+        worker_count: int,
+        location: Any,
+        sender: Any,
+    ) -> None:
+        stride = worker_count * CHUNK_SIZE
+        position = start_offset + index * CHUNK_SIZE
+        while position < size:
+            try:
+                result = await sender.send(
+                    functions.upload.GetFileRequest(
+                        location=location, offset=position, limit=CHUNK_SIZE
+                    )
+                )
+            except telethon_errors.FileMigrateError as exc:
+                raise _FallbackSingleSender from exc
+            if isinstance(result, types.upload.FileCdnRedirect):
+                raise _FallbackSingleSender
+            data = bytes(getattr(result, "bytes", b""))
+            if not data:
+                return
+            write_chunk(position, data)
+            position += stride
+            if len(data) < CHUNK_SIZE:
+                return
+
     step_down_wait: int | None = None
+    unaligned_resume = False
+    use_pool = _supports_multi_conn(tg) and size >= MULTI_CONN_THRESHOLD and workers > 1
+    start_offset = offset
+    refreshes = 0
     try:
-        try:
-            await _run_workers(worker(index) for index in range(workers))
-        except _StopRequested:
-            pass
-        except tg_errors.FLOOD_ERRORS as flood:
-            wait = max(int(flood.seconds), 1)
-            pace.record_flood(wait)
-            left = pace.remaining()
-            if (
-                workers > 1
-                and tg_errors.is_premium_flood(flood)
-                and wait <= pace.FLOOD_SLEEP_THRESHOLD
-                and (left is None or wait <= left)
-            ):
-                step_down_wait = wait
-            else:
+        while True:
+            remaining = max(1, (size - start_offset + CHUNK_SIZE - 1) // CHUNK_SIZE)
+            active_workers = max(1, min(workers, remaining))
+            senders: list[Any] = []
+            location: Any = None
+            if use_pool and active_workers > 1:
+                dc_id, location = _file_location(media)
+                if dc_id is not None and location is not None:
+                    pool_count = min(active_workers, MULTI_CONN_MAX_SENDERS)
+                    senders = await _open_sender_pool(tg, dc_id, pool_count)
+                    if not senders:
+                        use_pool = False
+                else:
+                    use_pool = False
+            try:
+                if senders:
+                    pool_workers = len(senders)
+                    await _run_workers(
+                        pool_worker(
+                            index,
+                            start_offset,
+                            pool_workers,
+                            location,
+                            senders[index],
+                        )
+                        for index in range(pool_workers)
+                    )
+                else:
+                    await _run_workers(
+                        iter_worker(index, start_offset, active_workers, media)
+                        for index in range(active_workers)
+                    )
+                break
+            except _StopRequested:
+                break
+            except _FallbackSingleSender:
+                use_pool = False
+                finished.clear()
+                start_offset = prefix
+                if start_offset >= size:
+                    break
+                if start_offset % CHUNK_SIZE:
+                    unaligned_resume = True
+                    break
+            except telethon_errors.FileReferenceExpiredError:
+                if refresh_media is None or refreshes >= MAX_FILE_REF_REFRESHES:
+                    raise
+                refreshes += 1
+                media = _photo_with_largest_size_last(await refresh_media())
+                finished.clear()
+                start_offset = prefix
+                if start_offset >= size:
+                    break
+                if start_offset % CHUNK_SIZE:
+                    unaligned_resume = True
+                    break
+            except tg_errors.FLOOD_ERRORS as flood:
+                wait = max(int(flood.seconds), 1)
+                pace.record_flood(wait)
+                left = pace.remaining()
+                if (
+                    active_workers > 1
+                    and tg_errors.is_premium_flood(flood)
+                    and wait <= pace.FLOOD_SLEEP_THRESHOLD
+                    and (left is None or wait <= left)
+                ):
+                    step_down_wait = wait
+                    break
                 raise
+            finally:
+                await _close_senders(senders)
     except BaseException:
         with contextlib.suppress(Exception):
             record()
@@ -311,6 +516,18 @@ async def download_resumable_windowed(
         os.close(descriptor)
     with open(part, "rb+") as handle:
         _record(handle, checkpoint, prefix)
+    if unaligned_resume and prefix < size:
+        return await download_resumable(
+            tg,
+            media,
+            part,
+            offset=prefix,
+            size=size,
+            checkpoint=checkpoint,
+            progress=progress,
+            should_stop=should_stop,
+            refresh_media=refresh_media,
+        )
     if step_down_wait is not None:
         if prefix >= size:
             if progress is not None and chunks_since_progress:
@@ -326,6 +543,7 @@ async def download_resumable_windowed(
             checkpoint=checkpoint,
             progress=progress,
             should_stop=should_stop,
+            refresh_media=refresh_media,
         )
     if progress is not None and chunks_since_progress:
         progress(prefix, size)

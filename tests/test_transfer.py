@@ -320,3 +320,233 @@ async def test_windowed_download_steps_down_to_serial_after_premium_flood(
         bytes([65 + idx]) * transfer.CHUNK_SIZE for idx in range(total_chunks)
     )
     assert part.read_bytes() == expected
+
+
+@pytest.mark.asyncio
+async def test_download_resumable_refreshes_expired_file_reference(tmp_path):
+    total_chunks = 3
+    total_size = total_chunks * transfer.CHUNK_SIZE
+    part = tmp_path / "ref.part"
+    refreshes = 0
+
+    class ExpiringSerialTelegram:
+        async def iter_download(self, media, *, offset=0, request_size=None, **kwargs):
+            pos = offset
+            while pos < total_size:
+                if media == "stale" and pos >= transfer.CHUNK_SIZE:
+                    raise telethon_errors.FileReferenceExpiredError(request=None)
+                idx = pos // transfer.CHUNK_SIZE
+                yield bytes([65 + idx]) * transfer.CHUNK_SIZE
+                pos += transfer.CHUNK_SIZE
+
+    async def refresh():
+        nonlocal refreshes
+        refreshes += 1
+        return "fresh"
+
+    written = await transfer.download_resumable(
+        ExpiringSerialTelegram(),
+        "stale",
+        part,
+        offset=0,
+        size=total_size,
+        checkpoint=lambda _: None,
+        refresh_media=refresh,
+    )
+    assert written == total_size
+    assert refreshes == 1
+    expected = b"".join(
+        bytes([65 + idx]) * transfer.CHUNK_SIZE for idx in range(total_chunks)
+    )
+    assert part.read_bytes() == expected
+
+
+@pytest.mark.asyncio
+async def test_download_resumable_windowed_refreshes_expired_file_reference(tmp_path):
+    total_chunks = 4
+    total_size = total_chunks * transfer.CHUNK_SIZE
+    part = tmp_path / "ref-win.part"
+    refreshes = 0
+
+    class ExpiringWindowedTelegram:
+        async def iter_download(
+            self, media, *, offset=0, request_size=None, stride=None
+        ):
+            pos = offset
+            step = stride or transfer.CHUNK_SIZE
+            while pos < total_size:
+                if media == "stale" and pos >= transfer.CHUNK_SIZE:
+                    raise telethon_errors.FileReferenceExpiredError(request=None)
+                idx = pos // transfer.CHUNK_SIZE
+                yield bytes([65 + idx]) * transfer.CHUNK_SIZE
+                pos += step
+
+    async def refresh():
+        nonlocal refreshes
+        refreshes += 1
+        return "fresh"
+
+    written = await transfer.download_resumable_windowed(
+        ExpiringWindowedTelegram(),
+        "stale",
+        part,
+        offset=0,
+        size=total_size,
+        parallel=2,
+        checkpoint=lambda _: None,
+        refresh_media=refresh,
+    )
+    assert written == total_size
+    assert refreshes == 1
+    expected = b"".join(
+        bytes([65 + idx]) * transfer.CHUNK_SIZE for idx in range(total_chunks)
+    )
+    assert part.read_bytes() == expected
+
+
+@pytest.mark.asyncio
+async def test_windowed_download_uses_multi_conn_sender_pool_for_large_files(
+    tmp_path, monkeypatch
+):
+    total_chunks = 8
+    total_size = total_chunks * transfer.CHUNK_SIZE
+    part = tmp_path / "big-pool.part"
+    doc = types.Document(
+        id=99,
+        access_hash=88,
+        file_reference=b"ref",
+        date=None,
+        mime_type="video/mp4",
+        size=total_size,
+        dc_id=2,
+        attributes=[],
+    )
+    media_obj = types.MessageMediaDocument(document=doc)
+    senders: list[object] = []
+
+    class FakeSender:
+        def __init__(self, idx: int):
+            self.idx = idx
+            self.offsets: list[int] = []
+            self.disconnected = False
+
+        async def send(self, request):
+            assert isinstance(request, functions.upload.GetFileRequest)
+            self.offsets.append(request.offset)
+            chunk_idx = request.offset // transfer.CHUNK_SIZE
+            return types.upload.File(
+                type=types.storage.FileMp4(),
+                mtime=0,
+                bytes=bytes([65 + chunk_idx]) * transfer.CHUNK_SIZE,
+            )
+
+        async def disconnect(self):
+            self.disconnected = True
+
+    async def fake_open(tg, dc_id: int):
+        assert dc_id == 2
+        sender = FakeSender(len(senders))
+        senders.append(sender)
+        return sender
+
+    monkeypatch.setattr(transfer, "MULTI_CONN_THRESHOLD", 4 * transfer.CHUNK_SIZE)
+    monkeypatch.setattr(transfer, "_supports_multi_conn", lambda _tg: True)
+    monkeypatch.setattr(transfer, "_open_dc_sender", fake_open)
+
+    written = await transfer.download_resumable_windowed(
+        object(),
+        media_obj,
+        part,
+        offset=0,
+        size=total_size,
+        parallel=4,
+        checkpoint=lambda _: None,
+    )
+    assert written == total_size
+    assert len(senders) == 4
+    assert all(s.disconnected for s in senders)
+    assert all(len(s.offsets) == 2 for s in senders)
+    expected = b"".join(
+        bytes([65 + idx]) * transfer.CHUNK_SIZE for idx in range(total_chunks)
+    )
+    assert part.read_bytes() == expected
+
+
+@pytest.mark.asyncio
+async def test_windowed_download_multi_conn_falls_back_on_cdn_redirect(
+    tmp_path, monkeypatch
+):
+    total_chunks = 4
+    total_size = total_chunks * transfer.CHUNK_SIZE
+    part = tmp_path / "cdn.part"
+    doc = types.Document(
+        id=101,
+        access_hash=88,
+        file_reference=b"ref",
+        date=None,
+        mime_type="video/mp4",
+        size=total_size,
+        dc_id=2,
+        attributes=[],
+    )
+    media_obj = types.MessageMediaDocument(document=doc)
+    senders: list[object] = []
+
+    class CdnSender:
+        def __init__(self):
+            self.disconnected = False
+
+        async def send(self, request):
+            return types.upload.FileCdnRedirect(
+                dc_id=203,
+                file_token=b"tok",
+                encryption_key=b"k" * 32,
+                encryption_iv=b"v" * 16,
+                file_hashes=[],
+            )
+
+        async def disconnect(self):
+            self.disconnected = True
+
+    class FallbackClient:
+        def __init__(self):
+            self.fallback_called = False
+
+        async def iter_download(
+            self, media, *, offset=0, request_size=None, stride=None
+        ):
+            self.fallback_called = True
+            pos = offset
+            step = stride or transfer.CHUNK_SIZE
+            while pos < total_size:
+                chunk_idx = pos // transfer.CHUNK_SIZE
+                yield bytes([65 + chunk_idx]) * transfer.CHUNK_SIZE
+                pos += step
+
+    async def fake_open(tg, dc_id: int):
+        sender = CdnSender()
+        senders.append(sender)
+        return sender
+
+    monkeypatch.setattr(transfer, "MULTI_CONN_THRESHOLD", 2 * transfer.CHUNK_SIZE)
+    monkeypatch.setattr(transfer, "_supports_multi_conn", lambda _tg: True)
+    monkeypatch.setattr(transfer, "_open_dc_sender", fake_open)
+    client = FallbackClient()
+
+    written = await transfer.download_resumable_windowed(
+        client,
+        media_obj,
+        part,
+        offset=0,
+        size=total_size,
+        parallel=2,
+        checkpoint=lambda _: None,
+    )
+    assert written == total_size
+    assert client.fallback_called is True
+    assert len(senders) == 2
+    assert all(s.disconnected for s in senders)
+    expected = b"".join(
+        bytes([65 + idx]) * transfer.CHUNK_SIZE for idx in range(total_chunks)
+    )
+    assert part.read_bytes() == expected
