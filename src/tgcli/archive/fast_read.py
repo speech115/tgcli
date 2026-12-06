@@ -58,12 +58,17 @@ def _open_fresh(
     conn.row_factory = sqlite3.Row
     try:
         row = conn.execute(
-            "SELECT last_sync_at, gap_json FROM account_sync WHERE id = 1"
+            "SELECT last_sync_at, gap_json, pending_catchups_json "
+            "FROM account_sync WHERE id = 1"
         ).fetchone()
     except sqlite3.Error:
         conn.close()
         return None
     if row is None or not row["last_sync_at"] or row["gap_json"]:
+        conn.close()
+        return None
+    pending_raw = row["pending_catchups_json"]
+    if pending_raw and pending_raw not in ("[]", "null"):
         conn.close()
         return None
     try:
@@ -85,6 +90,14 @@ def _resolve_peer(conn: sqlite3.Connection, chat: str) -> sqlite3.Row | None:
     ref = chat.strip()
     if not ref:
         return None
+    if ref.casefold() in ("me", "self"):
+        meta = conn.execute("SELECT account_user_id FROM meta WHERE id = 1").fetchone()
+        if meta is None:
+            return None
+        return conn.execute(
+            "SELECT * FROM sync_state WHERE peer_id = ?",
+            (int(meta["account_user_id"]),),
+        ).fetchone()
     if ref.lstrip("-").isdigit():
         try:
             peer_id = int(ref)
@@ -114,11 +127,11 @@ def _resolve_peer(conn: sqlite3.Connection, chat: str) -> sqlite3.Row | None:
 
 def _entity_id(peer_id: int, kind: str | None) -> int:
     if (
-        kind in ("channel", "broadcast", "megagroup", "forum")
+        kind in ("channel", "broadcast", "megagroup", "forum", "group")
         and peer_id <= -1_000_000_000_000
     ):
         return abs(peer_id) - 1_000_000_000_000
-    if kind == "basic" and peer_id < 0:
+    if kind in ("basic", "group") and peer_id < 0:
         return abs(peer_id)
     return peer_id
 
@@ -183,6 +196,10 @@ def try_read(
             messages.append(json.loads(row["payload"]))
             if len(messages) >= limit:
                 break
+        if more and after_id is not None:
+            oldest = peer["oldest_id"]
+            if oldest is None or after_id < int(oldest):
+                return None
         if more and len(messages) < limit and not hit_since and after_id is None:
             return None
         ids = [int(item["id"]) for item in messages]
@@ -297,21 +314,22 @@ def try_dialogs(
             return None
         if kind is None and has_more and limit > fetched_limit:
             return None
+        denied = safety.denied_peers(config.deny_chats if config else None)
+        fetch_n = limit + 1 + len(denied)
         if kind is not None:
             rows = conn.execute(
                 "SELECT peer_id, name, kind, username, unread, mentions, "
                 "last_message_at FROM dialogs_cache WHERE kind = ? "
                 "ORDER BY COALESCE(last_message_at, '') DESC, rank ASC LIMIT ?",
-                (kind, limit + 1),
+                (kind, fetch_n),
             ).fetchall()
         else:
             rows = conn.execute(
                 "SELECT peer_id, name, kind, username, unread, mentions, "
                 "last_message_at FROM dialogs_cache "
                 "ORDER BY COALESCE(last_message_at, '') DESC, rank ASC LIMIT ?",
-                (limit + 1,),
+                (fetch_n,),
             ).fetchall()
-        denied = safety.denied_peers(config.deny_chats if config else None)
         dialogs = [
             {
                 "id": int(row["peer_id"]),

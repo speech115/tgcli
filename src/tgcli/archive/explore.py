@@ -272,7 +272,8 @@ def search(
             sql, [fts_match, *params, limit + 1, (page - 1) * limit]
         ).fetchall()
     except sqlite3.OperationalError as exc:
-        if "fts5" in str(exc).lower():
+        msg = str(exc).lower()
+        if "fts5" in msg or "no such column" in msg:
             raise PolicyError(
                 "archive search QUERY is not a valid FTS5 MATCH expression"
             ) from exc
