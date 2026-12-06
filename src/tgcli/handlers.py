@@ -108,11 +108,20 @@ def doctor(args, config) -> dict:
 
 
 async def dialogs(tg, args, account) -> dict:
+    from tgcli.archive import dialogs_cache
     from tgcli.commands import dialogs as dialogs_cmd
 
-    return await dialogs_cmd.fetch_dialogs(
+    result = await dialogs_cmd.fetch_dialogs(
         tg, limit=args.limit, unread_only=args.unread_only, kind=args.kind
     )
+    if not args.unread_only and args.kind is None and not args.readonly:
+        dialogs_cache.save_dialogs(
+            account.alias,
+            result["dialogs"],
+            fetched_limit=args.limit,
+            has_more=bool(result.get("more")),
+        )
+    return result
 
 
 async def read(tg, args, account) -> dict:

@@ -303,3 +303,20 @@ def test_serve_multiplexes_id_tagged_reads_concurrently(env, monkeypatch):
         "Alice",
         "Bob",
     ]
+
+
+def test_fast_invoke_kept_json_bypasses_cli_main_and_logs_invocation(env, monkeypatch):
+    install(monkeypatch, ConnectingClient(dialogs=[dialog("Alice", 1)]))
+
+    def fail_cli_main(*args, **kwargs):
+        raise AssertionError("fast kept json read must not go through cli.main")
+
+    monkeypatch.setattr(serve.cli, "main", fail_cli_main)
+    code, replies = run_serve([{"argv": ["dialogs", "--limit", "1"]}])
+
+    assert code == 0
+    assert replies[1]["exit_code"] == 0
+    assert [d["name"] for d in json.loads(replies[1]["stdout"])["dialogs"]] == ["Alice"]
+    journal = env / "state" / "invocations.jsonl"
+    rows = [json.loads(line) for line in journal.read_text().splitlines()]
+    assert any(row["command"] == "dialogs" and row["exit_code"] == 0 for row in rows)
