@@ -22,6 +22,7 @@ from tgcli import safety
 from tgcli.archive import (
     changes as changes_engine,
     changes_cursor,
+    dialogs_cache,
     store as store_mod,
     sync as sync_mod,
 )
@@ -71,6 +72,24 @@ def _channel_peer_id(update: object) -> int | None:
     return None
 
 
+def _touch_cached_dialogs(
+    conn: sqlite3.Connection, events: list[dict[str, Any]]
+) -> None:
+    for event in events:
+        if event.get("type") != "message_new":
+            continue
+        peer = event.get("peer")
+        message = event.get("message") or {}
+        if not isinstance(peer, int) or not isinstance(message, dict):
+            continue
+        dialogs_cache.touch_dialog(
+            conn,
+            peer,
+            last_message_at=message.get("date"),
+            outgoing=bool(message.get("out")),
+        )
+
+
 def _apply_private(conn: sqlite3.Connection, update: object) -> str:
     pts = getattr(update, "pts", None)
     pts_count = getattr(update, "pts_count", None)
@@ -116,6 +135,7 @@ def _apply_private(conn: sqlite3.Connection, update: object) -> str:
                     conn.rollback()
                     return "fallback"
         sync_mod.apply_events(conn, events, commit=False)
+        _touch_cached_dialogs(conn, events)
         new_cursor = ChangesCursor(
             pts=pts,
             qts=cursor.qts,
@@ -180,6 +200,7 @@ def _apply_channel(
             conn.rollback()
             return "fallback"
         sync_mod.apply_events(conn, events, commit=False)
+        _touch_cached_dialogs(conn, events)
         if next_channel_pts is not None:
             store_mod.upsert_sync_state(
                 conn,

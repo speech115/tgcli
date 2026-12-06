@@ -9,10 +9,10 @@ description: Stateless Telegram CLI for reading dialogs, searching, safe message
 (`dialogs`, `read`, `search`, `message`, `info`, `resolve`, `media manifest`)
 share a connection that stays open for five idle minutes (or indefinitely under
 `tg-serve --daemon`), executing concurrently; nothing to set up. When a local
-archive is fresh (< 120 s old), `read` and single-chat `search` answer directly
-from SQLite (`"source": "archive"`) with zero Telegram RPCs; pass `--live` to
-force Telegram. Every flag of a command is in `tg COMMAND --help`; this page is
-what the help does not say.
+archive is fresh (< 120 s old), `dialogs` (without `--unread-only`), `read`,
+and single-chat `search` answer directly from SQLite (`"source": "archive"`)
+with zero Telegram RPCs; pass `--live` to force Telegram. Every flag of a
+command is in `tg COMMAND --help`; this page is what the help does not say.
 
 ## Rules
 
@@ -54,7 +54,7 @@ what the help does not say.
 
 | Task | Command |
 |---|---|
-| Dialogs | `tg --json dialogs [--unread-only] [--kind channel] --limit 50` |
+| Dialogs | `tg --json dialogs [--unread-only] [--kind channel] --limit 50 [--live]` |
 | Read | `tg --json read CHAT --limit 20 [--before-id ID] [--after-id ID] [--since ISO] [--until ISO] [--topic ID] [--live]` |
 | One message | `tg --json message CHAT ID [--context 3]` |
 | Search one chat | `tg --json search CHAT "query" [--from @user] [--since ISO] [--live]` |

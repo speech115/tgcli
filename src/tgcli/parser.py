@@ -166,6 +166,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_dialogs.add_argument("--limit", type=int, default=50)
     p_dialogs.add_argument("--unread-only", action="store_true")
     p_dialogs.add_argument("--kind", choices=["user", "group", "channel"])
+    p_dialogs.add_argument(
+        "--live",
+        action="store_true",
+        help="bypass fresh local archive cache and fetch directly from Telegram",
+    )
 
     sub.add_parser(
         "status",

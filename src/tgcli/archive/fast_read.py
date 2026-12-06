@@ -1,4 +1,4 @@
-"""Archive-first fast path for `tg read` and `tg search`."""
+"""Archive-first fast path for `tg dialogs`, `tg read`, and `tg search`."""
 
 from __future__ import annotations
 
@@ -10,7 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from tgcli import state_paths
-from tgcli.archive import search as archive_search_mod
+from tgcli.archive import (
+    dialogs_cache as dialogs_cache_mod,
+    search as archive_search_mod,
+)
 from tgcli.config import Account, Config, load_config
 
 ARCHIVE_FRESH_SECONDS = 120
@@ -232,12 +235,88 @@ def try_search(
         conn.close()
 
 
+def try_dialogs(
+    alias: str,
+    *,
+    limit: int,
+    unread_only: bool = False,
+    kind: str | None = None,
+    config: Config | None = None,
+) -> dict[str, Any] | None:
+    """Serve `tg dialogs` from a fresh local dialogs_cache in archive.db."""
+    if unread_only:
+        return None
+    conn = _open_fresh(alias, config)
+    if conn is None:
+        return None
+    try:
+        meta = conn.execute(
+            "SELECT updated_at, fetched_limit, has_more "
+            "FROM dialogs_cache_meta WHERE id = 1"
+        ).fetchone()
+        if meta is None or not meta["updated_at"]:
+            return None
+        updated = _parse_iso(meta["updated_at"])
+        if updated is None:
+            return None
+        age = (datetime.now(UTC) - updated).total_seconds()
+        if age < 0 or age > dialogs_cache_mod.DIALOGS_CACHE_FRESH_SECONDS:
+            return None
+        has_more = bool(meta["has_more"])
+        fetched_limit = int(meta["fetched_limit"])
+        if kind is not None and has_more:
+            return None
+        if kind is None and has_more and limit > fetched_limit:
+            return None
+        if kind is not None:
+            rows = conn.execute(
+                "SELECT peer_id, name, kind, username, unread, mentions, "
+                "last_message_at FROM dialogs_cache WHERE kind = ? "
+                "ORDER BY COALESCE(last_message_at, '') DESC, rank ASC LIMIT ?",
+                (kind, limit + 1),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT peer_id, name, kind, username, unread, mentions, "
+                "last_message_at FROM dialogs_cache "
+                "ORDER BY COALESCE(last_message_at, '') DESC, rank ASC LIMIT ?",
+                (limit + 1,),
+            ).fetchall()
+        dialogs = [
+            {
+                "id": int(row["peer_id"]),
+                "name": str(row["name"]),
+                "kind": str(row["kind"]),
+                "username": row["username"],
+                "unread": int(row["unread"]),
+                "mentions": int(row["mentions"]),
+                "last_message_at": row["last_message_at"],
+            }
+            for row in rows[:limit]
+        ]
+        more = len(rows) > limit or (
+            kind is None and has_more and limit >= fetched_limit
+        )
+        return {"dialogs": dialogs, "more": more, "source": "archive"}
+    except (sqlite3.Error, ValueError, KeyError):
+        return None
+    finally:
+        conn.close()
+
+
 def try_command(args: Any, account: Account) -> dict[str, Any] | None:
-    """Attempt to answer `read` or `search` from a fresh local archive."""
+    """Attempt to answer `dialogs`, `read`, or `search` from a fresh local archive."""
     if getattr(args, "live", False):
         return None
     command = getattr(args, "command", None)
     with contextlib.suppress(Exception):
+        if command == "dialogs":
+            return try_dialogs(
+                account.alias,
+                limit=args.limit,
+                unread_only=bool(args.unread_only),
+                kind=args.kind,
+            )
         if command == "read":
             return try_read(
                 account.alias,

@@ -41,12 +41,30 @@ from typing import IO, Any
 from telethon import events, utils as telethon_utils
 from telethon.tl import types
 
-from tgcli import cli, keep as keep_mod, loop, output, safety, session
+from tgcli import (
+    cli,
+    deadline,
+    invocations,
+    keep as keep_mod,
+    loop,
+    output,
+    pace,
+    preflight,
+    registry,
+    safety,
+    session,
+)
 from tgcli.archive import live_push
 from tgcli.commands import archive as archive_commands
 from tgcli.config import Account, load_config, resolve_account
-from tgcli.errors import ConfigError, TgcliError
-from tgcli.parser import build_parser, command_key
+from tgcli.errors import (
+    CommandTimeoutError,
+    ConfigError,
+    PartialFailure,
+    TgcliError,
+)
+from tgcli.formatting import mask_phones_in_text
+from tgcli.parser import build_parser, command_key, command_path
 from tgcli.state_paths import ensure_state_dir
 
 RESERVED_FLAGS = frozenset({"--account", "--session-role"})
@@ -84,8 +102,123 @@ def handle(line: str, prefix: list[str], parser: argparse.ArgumentParser) -> dic
     return invoke([*prefix, "--json", *argv], parser, request.get("stdin", ""))
 
 
+def _error_line(err: TgcliError) -> str:
+    payload = {
+        "error": {
+            "code": err.code,
+            "message": mask_phones_in_text(str(err)),
+            **err.details,
+        }
+    }
+    return output._json_line(payload)
+
+
+def _fast_invoke_kept_json(
+    argv: list[str], parser: argparse.ArgumentParser
+) -> dict | None:
+    """Direct execution path for kept `--json` reads inside `tg-serve`.
+
+    Avoids stdout/stdin `StringIO` capture, signal-handler churn, and
+    double-buffering while preserving the exact `cli.main` exit code, JSON
+    envelope, `invocations.jsonl` record, and stderr warnings.
+    """
+    if cli.HELP_TOKENS.intersection(argv):
+        return None
+    try:
+        with (
+            output.redirect_stdout(io.StringIO()),
+            output.redirect_stderr(io.StringIO()),
+        ):
+            args = parser.parse_args(argv)
+    except SystemExit:
+        return None
+    if (
+        command_key(args) not in keep_mod.KEPT
+        or not getattr(args, "json", False)
+        or getattr(args, "verbose", False)
+    ):
+        return None
+    spec = registry.lookup(args)
+    if spec.emit == "none":
+        return None
+    cli._apply_global_defaults(args)
+    pace.reset(getattr(args, "max_runtime", None))
+    started = time.monotonic()
+    exit_code = 1
+    error_code = None
+    error_site = error_type = None
+    retry_after = None
+    result_data: dict | None = None
+    envelope: TgcliError | None = None
+    stdout_text = ""
+    err_buf = io.StringIO()
+    with output.redirect_stderr(err_buf):
+        try:
+            with deadline.armed(args.timeout):
+                preflight.prepare(parser, args, spec)
+                data = cli._execute(args, spec)
+            result_data = data
+            stdout_text = output._json_line(data)
+            exit_code = 0
+        except SystemExit:
+            error_code = "USAGE"
+            exit_code = 1
+            envelope = cli.UsageError("invalid arguments")
+        except PartialFailure as err:
+            error_code = err.code
+            exit_code = err.exit_code
+            retry_after = err.cause.details.get("retry_after")
+            stdout_text = output._json_line(err.data)
+        except deadline.AlarmFired:
+            envelope = CommandTimeoutError("invocation deadline exceeded")
+            error_code = envelope.code
+            exit_code = envelope.exit_code
+        except TgcliError as err:
+            error_code = err.code
+            error_site = cli._error_site(err)
+            exit_code = err.exit_code
+            retry_after = err.details.get("retry_after")
+            envelope = err
+        except Exception as err:
+            error_code = "RUNTIME"
+            error_site, error_type = cli._error_site(err), type(err).__name__
+            exit_code = 1
+            envelope = TgcliError(str(err) or type(err).__name__)
+        except BaseException as err:
+            interrupted = isinstance(err, KeyboardInterrupt)
+            error_code = "INTERRUPTED" if interrupted else "UNHANDLED"
+            exit_code = 130 if interrupted else 1
+            raise
+        finally:
+            duration_ms = int((time.monotonic() - started) * 1000)
+            if envelope is not None:
+                line = _error_line(envelope)
+                stdout_text = line
+                err_buf.write(line)
+            stop_reason = None
+            if isinstance(result_data, dict):
+                stop_reason = result_data.get("stop_reason")
+            invocations.log_invocation(
+                command=command_path(parser, args),
+                account=args.account,
+                role=getattr(args, "session_role", None),
+                exit_code=exit_code,
+                error=error_code,
+                error_site=error_site,
+                error_type=error_type,
+                duration_ms=duration_ms,
+                retry_after=retry_after,
+                stop_reason=stop_reason,
+            )
+    return {"exit_code": exit_code, "stdout": stdout_text, "stderr": err_buf.getvalue()}
+
+
 def invoke(argv: list[str], parser: argparse.ArgumentParser, stdin: str = "") -> dict:
     """Run one `tg` invocation in this process and capture what it printed."""
+    if not stdin:
+        fast = _fast_invoke_kept_json(argv, parser)
+        if fast is not None:
+            return fast
     out, err = io.StringIO(), io.StringIO()
     with (
         output.redirect_stdout(out),
