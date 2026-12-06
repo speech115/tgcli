@@ -1,4 +1,4 @@
-from tgcli import chatref, pace
+from tgcli import chatref, pace, safety
 from tgcli.errors import NotFoundError
 from tgcli.messages import dialog_name, message_to_dict
 
@@ -35,18 +35,22 @@ async def fetch_search(
 
 
 async def fetch_search_all(tg, query: str, limit: int = 20) -> dict:
+    denied = safety.denied_peers()
     messages = []
     more = False
     async for message in tg.iter_messages(
         None, search=query, limit=limit + 1, wait_time=pace.INTERACTIVE_PAGE_WAIT
     ):
+        chat_id = getattr(message, "chat_id", None)
+        if chat_id is not None and chat_id in denied:
+            continue
         if len(messages) >= limit:
             more = True
             break
         chat = getattr(message, "chat", None)
         entry = message_to_dict(message, chat)
         entry["dialog"] = {
-            "id": getattr(message, "chat_id", None),
+            "id": chat_id,
             "name": dialog_name(chat, "") if chat is not None else None,
         }
         messages.append(entry)

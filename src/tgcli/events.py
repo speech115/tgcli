@@ -22,6 +22,7 @@ import hmac
 import json
 import os
 import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -298,12 +299,16 @@ def _connect(path: Path) -> sqlite3.Connection:
     ensure_state_dir()
     if not path.exists():
         create_private(path)
-    conn = sqlite3.connect(path, timeout=5.0)
+    conn = sqlite3.connect(path, timeout=5.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(_SCHEMA_SQL)
     restrict_file(path)
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{path}{suffix}")
+        if sidecar.exists():
+            restrict_file(sidecar)
     return conn
 
 
@@ -315,50 +320,62 @@ class EventStore:
     ) -> None:
         self.path = path if path is not None else events_db_path()
         self.max_events = max_events
+        self._lock = threading.Lock()
+        self._conn: sqlite3.Connection | None = None
+
+    def _get_conn(self) -> sqlite3.Connection:
+        if self._conn is None:
+            self._conn = _connect(self.path)
+        return self._conn
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
 
     def append(self, event: dict[str, Any]) -> dict[str, Any]:
-        conn = _connect(self.path)
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            placeholder_id = f"pending_{time.time_ns()}"
-            cur = conn.execute(
-                "INSERT INTO events("
-                "event_id, name, ts, account, peer_id, chat_kind, pts, payload"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    placeholder_id,
-                    event["name"],
-                    event["ts"],
-                    event["account"],
-                    event.get("peer_id"),
-                    event["chat_kind"],
-                    event.get("pts"),
-                    "{}",
-                ),
-            )
-            seq = int(cur.lastrowid or 0)
-            event_id = f"evt_{event['account']}_{seq}"
-            full = {
-                "seq": seq,
-                "event_id": event_id,
-                **event,
-            }
-            conn.execute(
-                "UPDATE events SET event_id = ?, payload = ? WHERE seq = ?",
-                (event_id, json.dumps(full, ensure_ascii=False, default=str), seq),
-            )
-            if seq > self.max_events:
-                conn.execute(
-                    "DELETE FROM events WHERE seq <= ?", (seq - self.max_events,)
+        with self._lock:
+            conn = self._get_conn()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                placeholder_id = f"pending_{time.time_ns()}"
+                cur = conn.execute(
+                    "INSERT INTO events("
+                    "event_id, name, ts, account, peer_id, chat_kind, pts, payload"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        placeholder_id,
+                        event["name"],
+                        event["ts"],
+                        event["account"],
+                        event.get("peer_id"),
+                        event["chat_kind"],
+                        event.get("pts"),
+                        "{}",
+                    ),
                 )
-            conn.commit()
-            return full
-        except Exception:
-            if conn.in_transaction:
-                conn.rollback()
-            raise
-        finally:
-            conn.close()
+                seq = int(cur.lastrowid or 0)
+                event_id = f"evt_{event['account']}_{seq}"
+                full = {
+                    "seq": seq,
+                    "event_id": event_id,
+                    **event,
+                }
+                conn.execute(
+                    "UPDATE events SET event_id = ?, payload = ? WHERE seq = ?",
+                    (event_id, json.dumps(full, ensure_ascii=False, default=str), seq),
+                )
+                if seq > self.max_events:
+                    conn.execute(
+                        "DELETE FROM events WHERE seq <= ?", (seq - self.max_events,)
+                    )
+                conn.commit()
+                return full
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
 
     def latest_seq(self) -> int:
         if not self.path.is_file():
@@ -563,6 +580,7 @@ class EventBus:
         if self._sock_path is not None:
             self._sock_path.unlink(missing_ok=True)
             self._sock_path = None
+        self.store.close()
 
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -662,10 +680,27 @@ def sign_standard_webhook(
     }
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise PolicyError(f"webhook redirect blocked (HTTP {code})")
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
 def validate_webhook_url(url: str) -> str:
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ConfigError(f"invalid webhook url {url!r}; expected http(s)://host/...")
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "http" and host not in _LOOPBACK_HOSTS:
+        raise ConfigError(
+            f"cleartext http webhook url {url!r} is only allowed for loopback hosts; "
+            "use https://"
+        )
     return url
 
 
@@ -697,11 +732,13 @@ def deliver_webhook(
         )
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
             status = int(resp.status)
             if 200 <= status < 300:
                 return status
             raise PolicyError(f"webhook returned HTTP {status}")
+    except PolicyError:
+        raise
     except urllib.error.HTTPError as exc:
         raise PolicyError(f"webhook returned HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
@@ -725,9 +762,12 @@ def dispatch_pending(
     """Deliver pending events with delivery-before-cursor-advance and DLQ fallback."""
     validate_webhook_url(url)
     cursor = store.get_cursor(consumer)
+    latest = store.latest_seq()
     items, gap_oldest = store.read_since(cursor, limit=limit, filt=filt)
     delivered = 0
     dead_lettered = 0
+    if not items and latest > cursor:
+        store.advance_cursor(consumer, latest)
     for event in items:
         seq = int(event["seq"])
         last_error = ""

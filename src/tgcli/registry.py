@@ -208,15 +208,18 @@ COMMANDS: dict[str, Command] = {
         deadline=None,
     ),
     "events webhook": Command(
-        kind="local-read",
+        kind="write",
         needs="none",
         run=_lazy("tgcli.commands.events", "webhook"),
+        gate="telegram",
         deadline=None,
     ),
     "events dlq": Command(
-        kind="local-read",
+        kind="write",
         needs="none",
         run=_lazy("tgcli.commands.events", "dlq"),
+        gate="telegram",
+        gated=_flag("replay"),
     ),
     "events channel": Command(
         kind="local-read",
