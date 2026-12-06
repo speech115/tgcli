@@ -399,10 +399,11 @@ def keep(
                 listener.attach(tg, parser)
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
+                _write_shim_meta(config)
+                started = (time.time(), time.monotonic())
                 server.bind(str(path))
                 os.chmod(path, 0o600)
                 server.listen(16)
-                _write_shim_meta(config)
                 _keep_loop(
                     server,
                     parser,
@@ -410,6 +411,7 @@ def keep(
                     idle,
                     listener,
                     shutdown_event=shutdown_event,
+                    started=started,
                 )
             finally:
                 server.close()
@@ -426,10 +428,11 @@ def _keep_loop(
     listener: Listener | None = None,
     *,
     shutdown_event: threading.Event | None = None,
+    started: tuple[float, float] | None = None,
 ) -> None:
     mark = keep_mod.fingerprint()
     state_lock = threading.Lock()
-    wall, mono = time.time(), time.monotonic()
+    wall, mono = started if started is not None else (time.time(), time.monotonic())
     in_flight = 0
     stop_event = threading.Event()
     wake_r, wake_w = os.pipe()
