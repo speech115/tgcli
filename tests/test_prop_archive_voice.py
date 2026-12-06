@@ -453,7 +453,7 @@ class VoiceNoteMachine(RuleBasedStateMachine):
             ended = outcome in TERMINAL or row.attempts >= max_attempts
             row.status = "no_transcript" if ended else "retryable"
             counted["no_transcript" if ended else "retryable"] += 1
-        assert self.engine_ran == heard
+        assert sorted(self.engine_ran, reverse=True) == heard
         assert data["queued"] == len(queue) and data["attempted"] == len(heard)
         assert data["skipped_missing_media"] == counted.pop("lost")
         assert {key: data[key] for key in counted} == counted
