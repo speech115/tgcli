@@ -91,12 +91,14 @@ def test_a_wrapped_write_is_still_seen(tmp_path, monkeypatch):
 
 
 def test_writes_past_the_first_five_are_spaced(tmp_path, monkeypatch, pace_clock):
+    from tgcli import pace
+
     client, path = setup(tmp_path, monkeypatch, SEND * 7)
 
     assert main(["run", "--write", path]) == 0
 
     assert len(client.sent) == 7
-    assert pace_clock.sleeps == [3.0, 3.0]
+    assert pace_clock.sleeps == [pace.SEND_INTERVAL_S, pace.SEND_INTERVAL_S]
 
 
 def test_a_script_write_hit_by_a_flood_exits_5_without_double_retry(

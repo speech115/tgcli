@@ -32,11 +32,19 @@ from tgcli.tg_errors import TRANSIENT_ERRORS
 
 
 class RunPace:
-    """Request spacing for one sync run, shared by both of its legs."""
+    """Adaptive request spacing for one sync run, shared by both of its legs."""
 
     def __init__(self) -> None:
-        self.send = pace.Pace(pace.SEND_INTERVAL_S)
-        self.media = pace.Pace(pace.MEDIA_INTERVAL_S)
+        self.send = pace.Pace(
+            pace.SEND_INTERVAL_S,
+            min_interval=pace.SEND_MIN_INTERVAL_S,
+            max_interval=pace.SEND_MAX_INTERVAL_S,
+        )
+        self.media = pace.Pace(
+            pace.MEDIA_INTERVAL_S,
+            min_interval=pace.MEDIA_MIN_INTERVAL_S,
+            max_interval=pace.MEDIA_MAX_INTERVAL_S,
+        )
 
 
 @dataclass

@@ -290,6 +290,7 @@ async def download_resumable_windowed(
             pass
         except tg_errors.FLOOD_ERRORS as flood:
             wait = max(int(flood.seconds), 1)
+            pace.record_flood(wait)
             left = pace.remaining()
             if (
                 workers > 1
@@ -395,6 +396,7 @@ async def upload_parts(
         await _run_workers(worker(index, worker_count) for index in range(worker_count))
     except tg_errors.FLOOD_ERRORS as flood:
         wait = max(int(flood.seconds), 1)
+        pace.record_flood(wait)
         left = pace.remaining()
         if (
             worker_count > 1

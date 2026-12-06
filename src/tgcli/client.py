@@ -24,6 +24,7 @@ proves the session is authorized also answers the command's own `get_me()`.
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -60,16 +61,26 @@ class Client(TelegramClient):
                         retry_after=left,
                     )
         if self._request_retries != 0:
+            tracked = [*cids, functions.InvokeWithoutUpdatesRequest.CONSTRUCTOR_ID]
+            before = {cid: self._flood_waited_requests.get(cid) for cid in tracked}
+            started = time.time()
             try:
-                return await super()._call(
+                result = await super()._call(
                     sender,
                     request,
                     ordered=ordered,
                     flood_sleep_threshold=flood_sleep_threshold,
                 )
             except FLOOD_ERRORS as flood:
+                pace.record_flood(max(int(flood.seconds), 1))
                 self._record_long_flood(cids, flood)
                 raise
+            for cid in tracked:
+                after = self._flood_waited_requests.get(cid)
+                if after is not None and after != before[cid]:
+                    pace.record_flood(max(round(after - started), 1))
+                    break
+            return result
         threshold = (
             pace.FLOOD_SLEEP_THRESHOLD
             if flood_sleep_threshold is None
@@ -85,6 +96,7 @@ class Client(TelegramClient):
                 )
             except FLOOD_ERRORS as flood:
                 wait = max(int(flood.seconds), 1)
+                pace.record_flood(wait)
                 left = pace.remaining()
                 if (
                     attempt >= pace.FLOOD_MAX_RETRIES
