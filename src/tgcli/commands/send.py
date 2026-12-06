@@ -9,7 +9,7 @@ from pathlib import Path
 
 from telethon.tl import functions, types
 
-from tgcli import chatref, confirm, markup, safety
+from tgcli import chatref, confirm, markup, safety, transfer
 from tgcli.errors import NotFoundError, PolicyError
 from tgcli.messages import body_text, message_to_dict
 
@@ -230,8 +230,11 @@ async def commit(tg, preview_id: str, payload: dict) -> dict:
         snapshot_dir = tempfile.TemporaryDirectory(prefix="tgcli-send-")
         try:
             snapshot = _verified_file_snapshot(payload, snapshot_dir.name)
-            uploaded = await tg.upload_file(
-                str(snapshot), file_name=Path(original_path).name
+            uploaded = await transfer.upload_parts(
+                tg,
+                snapshot,
+                parallel=transfer.CLONE_TRANSFER_PARALLEL,
+                file_name=Path(original_path).name,
             )
             request = functions.messages.SendMediaRequest(
                 **common, media=_uploaded_media(uploaded, original_path, snapshot)

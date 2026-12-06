@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import mimetypes
@@ -10,7 +11,7 @@ from telethon.extensions import markdown
 from telethon.tl import functions, types
 
 from tests.conftest import make_session_fake
-from tgcli import safety
+from tgcli import safety, transfer
 from tgcli.cli import main
 
 SAMPLE = """
@@ -32,8 +33,10 @@ def config_env(tmp_path, monkeypatch):
 class SendClient:
     def __init__(self):
         self.requests = []
-        self.uploaded = []
-        self.file_names = []
+        self.upload_requests = []
+        self.parts_by_file: dict[int, dict[int, bytes]] = {}
+        self.in_flight_uploads = 0
+        self.max_in_flight_uploads = 0
 
     async def get_entity(self, chat):
         assert chat == "@alice"
@@ -42,16 +45,35 @@ class SendClient:
     async def get_input_entity(self, chat):
         return f"input:{chat}"
 
-    async def upload_file(self, path, file_name=None):
-        self.uploaded.append(path)
-        self.file_names.append(file_name)
-        return SimpleNamespace(name=path)
-
     async def _parse_message_text(self, message, parse_mode):
         assert parse_mode == ()
         return markdown.parse(message)
 
+    def uploaded_bytes(self, file_id: int) -> bytes:
+        parts = self.parts_by_file.get(file_id, {})
+        return b"".join(parts[idx] for idx in sorted(parts))
+
     async def __call__(self, request):
+        if isinstance(
+            request,
+            (
+                functions.upload.SaveFilePartRequest,
+                functions.upload.SaveBigFilePartRequest,
+            ),
+        ):
+            self.in_flight_uploads += 1
+            self.max_in_flight_uploads = max(
+                self.max_in_flight_uploads, self.in_flight_uploads
+            )
+            try:
+                self.upload_requests.append(request)
+                self.parts_by_file.setdefault(request.file_id, {})[
+                    request.file_part
+                ] = request.bytes
+                await asyncio.sleep(0)
+                return True
+            finally:
+                self.in_flight_uploads -= 1
         self.requests.append(request)
         return SimpleNamespace(
             updates=[types.UpdateMessageID(id=42, random_id=request.random_id)]
@@ -72,6 +94,14 @@ class AlreadySentClient(SendClient):
     """An earlier attempt was delivered: Telegram refuses the reused random_id."""
 
     async def __call__(self, request):
+        if isinstance(
+            request,
+            (
+                functions.upload.SaveFilePartRequest,
+                functions.upload.SaveBigFilePartRequest,
+            ),
+        ):
+            return await super().__call__(request)
         self.requests.append(request)
         raise RandomIdDuplicateError(request=request)
 
@@ -256,18 +286,52 @@ def test_send_commit_sends_raw_media(config_env, monkeypatch, capsys, tmp_path):
     )
     client = SendClient()
     make_session_fake(monkeypatch, client)
+    seen_paths: list[Path] = []
+    real_upload_parts = transfer.upload_parts
+
+    async def spy_upload_parts(tg, path, **kwargs):
+        seen_paths.append(Path(path))
+        return await real_upload_parts(tg, path, **kwargs)
+
+    monkeypatch.setattr(transfer, "upload_parts", spy_upload_parts)
 
     assert main(["send", "--commit", preview["preview_id"], "--json"]) == 0
 
     [request] = client.requests
     assert isinstance(request, functions.messages.SendMediaRequest)
     assert isinstance(request.media, types.InputMediaUploadedPhoto)
+    assert isinstance(request.media.file, types.InputFile)
+    assert request.media.file.name == "pic.jpg"
+    assert request.media.file.md5_checksum == hashlib.md5(b"file").hexdigest()
+    assert client.uploaded_bytes(request.media.file.id) == b"file"
     assert request.message == "look"
     assert request.random_id == 778
-    [uploaded_path] = client.uploaded
-    assert Path(uploaded_path) != photo
-    assert not Path(uploaded_path).exists()
-    assert client.file_names == ["pic.jpg"]
+    [uploaded_path] = seen_paths
+    assert uploaded_path != photo
+    assert not uploaded_path.exists()
+
+
+def test_send_commit_uploads_multipart_file_in_parallel(
+    config_env, monkeypatch, tmp_path
+):
+    payload = b"ABCD" * (64 * 1024)
+    blob = tmp_path / "archive.bin"
+    blob.write_bytes(payload)
+    preview = file_preview(blob, random_id=783)
+    client = SendClient()
+    make_session_fake(monkeypatch, client)
+
+    assert main(["send", "--commit", preview["preview_id"], "--json"]) == 0
+
+    [request] = client.requests
+    assert isinstance(request, functions.messages.SendMediaRequest)
+    assert isinstance(request.media, types.InputMediaUploadedDocument)
+    uploaded_file = request.media.file
+    assert isinstance(uploaded_file, types.InputFile)
+    assert uploaded_file.name == "archive.bin"
+    assert uploaded_file.parts >= 2
+    assert client.max_in_flight_uploads >= 2
+    assert client.uploaded_bytes(uploaded_file.id) == payload
 
 
 def test_send_commit_rejects_same_size_file_replacement_before_upload(
@@ -295,7 +359,7 @@ def test_send_commit_rejects_same_size_file_replacement_before_upload(
     make_session_fake(monkeypatch, client)
 
     assert main(["send", "--commit", preview["preview_id"]]) == 2
-    assert client.uploaded == []
+    assert client.upload_requests == []
     assert client.requests == []
 
 
@@ -370,13 +434,17 @@ def _mp4(
 
 def _video_request(client, clip, *, random_id, mime, video):
     """The exact SendMediaRequest a video upload must produce."""
+    uploaded_file = client.requests[0].media.file
+    assert isinstance(uploaded_file, types.InputFile)
+    assert uploaded_file.name == clip.name
+    assert client.uploaded_bytes(uploaded_file.id) == clip.read_bytes()
     return functions.messages.SendMediaRequest(
         peer="input:@alice",
         message="look",
         entities=[],
         random_id=random_id,
         media=types.InputMediaUploadedDocument(
-            file=SimpleNamespace(name=client.uploaded[0]),
+            file=uploaded_file,
             mime_type=mime,
             attributes=[video, types.DocumentAttributeFilename(clip.name)],
             nosound_video=True,

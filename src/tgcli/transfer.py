@@ -78,7 +78,7 @@ async def _run_workers(coros: Iterable[Coroutine[Any, Any, None]]) -> None:
         raise eg.exceptions[0] from eg
 
 
-CHECKPOINT_EVERY_CHUNKS = 8
+CHECKPOINT_EVERY_CHUNKS = 32
 
 
 def _record(handle, checkpoint: Callable[[int], None], current: int) -> None:
