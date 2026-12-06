@@ -17,24 +17,24 @@
 
 <g font-family='ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
 <text x="88" y="314" font-size="108" font-weight="800" fill="#ffffff" letter-spacing="-4">Telex</text>
-<text x="88" y="382" font-size="34" font-weight="500" fill="#c9d6e2">Your Telegram, at machine speed.</text>
-<text x="88" y="434" font-size="34" font-weight="700" fill="#2aabee">Private. Fast. Yours.</text>
-<text x="88" y="544" font-size="19" font-weight="600" fill="#7c96ae">CLI  ·  Daemon  ·  SQLite Archive  ·  Cloner  ·  MCP Events</text>
+<text x="88" y="382" font-size="34" font-weight="500" fill="#c9d6e2">Your AI assistant, in Telegram.</text>
+<text x="88" y="434" font-size="34" font-weight="700" fill="#2aabee">Simple. Fast. Private.</text>
+<text x="88" y="544" font-size="19" font-weight="600" fill="#7c96ae">Claude  ·  Codex  ·  ChatGPT  ·  Gemini  ·  Grok</text>
 </g>
 
 <g transform="translate(756,124)" font-family='ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
 <rect x="0" y="0" width="436" height="392" rx="24" fill="#17212b" stroke="#243447" stroke-width="2"/>
-<text x="32" y="52" font-size="14" font-weight="700" letter-spacing="1.2" fill="#37bbfe">ENGINEERED FOR AI AGENTS</text>
+<text x="32" y="52" font-size="14" font-weight="700" letter-spacing="1.2" fill="#37bbfe">BUILT LIKE TELEGRAM</text>
 <line x1="32" y1="74" x2="404" y2="74" stroke="#243447"/>
 
-<text x="32" y="122" font-size="22" font-weight="700" fill="#ffffff">&lt; 5 ms native shim</text>
-<text x="32" y="150" font-size="16" fill="#8ca1b5">Persistent daemon · cryptg + uvloop</text>
+<text x="32" y="122" font-size="22" font-weight="700" fill="#ffffff">Instant replies</text>
+<text x="32" y="150" font-size="16" fill="#8ca1b5">Direct from your device, in milliseconds</text>
 
-<text x="32" y="206" font-size="22" font-weight="700" fill="#ffffff">Offline SQLite FTS5 archive</text>
-<text x="32" y="234" font-size="16" fill="#8ca1b5">Zero-RPC local reads and search</text>
+<text x="32" y="206" font-size="22" font-weight="700" fill="#ffffff">Private by default</text>
+<text x="32" y="234" font-size="16" fill="#8ca1b5">Your keys stay with you. No middleman</text>
 
-<text x="32" y="290" font-size="22" font-weight="700" fill="#ffffff">Real-time EventBus &amp; MCP</text>
-<text x="32" y="318" font-size="16" fill="#8ca1b5">ChatGPT Dots · Claude · Codex · Grok</text>
+<text x="32" y="290" font-size="22" font-weight="700" fill="#ffffff">Always under your control</text>
+<text x="32" y="318" font-size="16" fill="#8ca1b5">Nothing is sent until you say yes</text>
 
 <rect x="32" y="344" width="372" height="1" fill="#243447"/>
 <text x="32" y="372" font-size="15" font-weight="600" fill="#2aabee">github.com/speech115/telex</text>
