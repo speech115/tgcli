@@ -195,56 +195,58 @@ async def backfill(
     from tgcli.archive import backfill as backfill_mod, sync as sync_mod
 
     me = await tg.get_me()
-    conn = _open_existing(alias, config)
-    try:
-        store_mod.require_bound_user(conn, int(me.id), alias)
-        data: dict[str, Any]
-        if private:
-            assert max_dialogs is not None
-            data = await backfill_mod.backfill_private(
+    path = db_path(alias, config)
+    with store_mod.reading(path):
+        conn = _open_existing(alias, config, verify=False)
+        try:
+            store_mod.require_bound_user(conn, int(me.id), alias)
+            data: dict[str, Any]
+            if private:
+                assert max_dialogs is not None
+                data = await backfill_mod.backfill_private(
+                    tg,
+                    conn,
+                    limit=limit,
+                    max_dialogs=max_dialogs,
+                    account_user_id=int(me.id),
+                )
+            else:
+                dialogs, stop_reason = await backfill_mod.backfill_dialogs(
+                    tg,
+                    conn,
+                    chats,
+                    limit=limit,
+                    account_user_id=int(me.id),
+                )
+                data = {
+                    "mode": "chats",
+                    "limit": limit,
+                    "dialogs": dialogs,
+                    "stored": sum(item["stored"] for item in dialogs),
+                }
+                if stop_reason is not None:
+                    data["stop_reason"] = stop_reason
+                    data["deferred"] = len(chats) - len(dialogs)
+                    resume = chats[len(dialogs)] if len(dialogs) < len(chats) else None
+                    data["resume"] = resume
+            data["media"] = await sync_mod.fetch_media(
                 tg,
                 conn,
-                limit=limit,
-                max_dialogs=max_dialogs,
+                account_alias=alias,
                 account_user_id=int(me.id),
+                account_dir=account_dir(alias, config),
+                limit=limits.default("sync", "--max-media"),
+                should_stop=should_stop,
             )
-        else:
-            dialogs, stop_reason = await backfill_mod.backfill_dialogs(
-                tg,
-                conn,
-                chats,
-                limit=limit,
-                account_user_id=int(me.id),
+            data["remaining"] = bool(
+                any(item["more"] for item in data["dialogs"])
+                or data.get("deferred", 0)
+                or data["media"]["remaining"]
             )
-            data = {
-                "mode": "chats",
-                "limit": limit,
-                "dialogs": dialogs,
-                "stored": sum(item["stored"] for item in dialogs),
-            }
-            if stop_reason is not None:
-                data["stop_reason"] = stop_reason
-                data["deferred"] = len(chats) - len(dialogs)
-                resume = chats[len(dialogs)] if len(dialogs) < len(chats) else None
-                data["resume"] = resume
-        data["media"] = await sync_mod.fetch_media(
-            tg,
-            conn,
-            account_alias=alias,
-            account_user_id=int(me.id),
-            account_dir=account_dir(alias, config),
-            limit=limits.default("sync", "--max-media"),
-            should_stop=should_stop,
-        )
-        data["remaining"] = bool(
-            any(item["more"] for item in data["dialogs"])
-            or data.get("deferred", 0)
-            or data["media"]["remaining"]
-        )
-        data["account"] = {"alias": alias, "user_id": int(me.id)}
-        return data
-    finally:
-        conn.close()
+            data["account"] = {"alias": alias, "user_id": int(me.id)}
+            return data
+        finally:
+            conn.close()
 
 
 async def sync(
@@ -261,24 +263,26 @@ async def sync(
     from tgcli.archive import sync as sync_mod
 
     me = await tg.get_me()
-    conn = _open_existing(alias, config)
-    try:
-        store_mod.require_bound_user(conn, int(me.id), alias)
-        directory = account_dir(alias, config)
-        with _one_run_per_account(directory, "sync", "archive sync"):
-            data = await sync_mod.sync_archive(
-                tg,
-                conn,
-                account_user_id=int(me.id),
-                max_events=max_events,
-                max_dialogs=max_dialogs,
-                max_media=max_media,
-                account_alias=alias,
-                account_dir=directory,
-                should_stop=should_stop,
-            )
-    finally:
-        conn.close()
+    path = db_path(alias, config)
+    with store_mod.reading(path):
+        conn = _open_existing(alias, config, verify=False)
+        try:
+            store_mod.require_bound_user(conn, int(me.id), alias)
+            directory = account_dir(alias, config)
+            with _one_run_per_account(directory, "sync", "archive sync"):
+                data = await sync_mod.sync_archive(
+                    tg,
+                    conn,
+                    account_user_id=int(me.id),
+                    max_events=max_events,
+                    max_dialogs=max_dialogs,
+                    max_media=max_media,
+                    account_alias=alias,
+                    account_dir=directory,
+                    should_stop=should_stop,
+                )
+        finally:
+            conn.close()
     data["account"] = {"alias": alias, "user_id": int(me.id)}
     data["max_events"] = max_events
     data["max_dialogs"] = max_dialogs
@@ -297,20 +301,22 @@ def transcribe(
     """Caps arrive normalized by `archive/preflight.py`."""
     from tgcli.archive import transcribe as transcribe_mod
 
-    conn = _open_existing(alias, config)
-    try:
-        store_mod.require_bound_alias(conn, alias)
-        directory = account_dir(alias, config)
-        with _one_run_per_account(directory, "transcribe", "archive transcribe"):
-            data = transcribe_mod.run_queue(
-                conn,
-                directory,
-                limit=limit,
-                max_attempts=max_attempts,
-                should_stop=should_stop,
-            )
-    finally:
-        conn.close()
+    path = db_path(alias, config)
+    with store_mod.reading(path):
+        conn = _open_existing(alias, config, verify=False)
+        try:
+            store_mod.require_bound_alias(conn, alias)
+            directory = account_dir(alias, config)
+            with _one_run_per_account(directory, "transcribe", "archive transcribe"):
+                data = transcribe_mod.run_queue(
+                    conn,
+                    directory,
+                    limit=limit,
+                    max_attempts=max_attempts,
+                    should_stop=should_stop,
+                )
+        finally:
+            conn.close()
     data["account"] = {"alias": alias}
     return data
 
