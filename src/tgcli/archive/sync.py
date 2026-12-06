@@ -11,6 +11,7 @@ catch-up from it would skip the stretch it was meant to fill.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sqlite3
 from collections.abc import Callable
@@ -54,6 +55,7 @@ def apply_events(
     events: list[dict[str, Any]],
     *,
     behind: frozenset[int] = frozenset(),
+    commit: bool = True,
 ) -> dict[str, Any]:
     """Apply every event from a difference pass (never truncate).
 
@@ -61,7 +63,8 @@ def apply_events(
     advancing the changes cursor would silently lose archive history. Caps
     belong on catch-up RPCs, not on local SQLite applies. A message in a chat
     that is ``behind`` (waiting for a catch-up) is stored without moving the
-    chat's ``newest_id``.
+    chat's ``newest_id``. Pass ``commit=False`` when the caller already owns
+    the enclosing SQLite transaction.
     """
     applied: dict[str, Any] = {
         "events": 0,
@@ -73,7 +76,8 @@ def apply_events(
         "channel_activity": 0,
     }
     activity_peers: list[int] = []
-    with conn:
+    ctx = conn if commit else contextlib.nullcontext()
+    with ctx:
         for event in events:
             etype = event.get("type")
             if etype in ("message_new", "message_edit"):

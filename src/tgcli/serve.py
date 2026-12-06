@@ -41,6 +41,7 @@ from telethon import events, utils as telethon_utils
 from telethon.tl import types
 
 from tgcli import cli, keep as keep_mod, loop, output, safety, session
+from tgcli.archive import live_push
 from tgcli.commands import archive as archive_commands
 from tgcli.config import Account, load_config, resolve_account
 from tgcli.errors import ConfigError, TgcliError
@@ -627,6 +628,7 @@ class Listener:
         self.clone_synced: float | None = None
         self.clone_synced_wall = 0.0
         self._transcribe_thread: threading.Thread | None = None
+        self._syncing = False
         self.guard = threading.Lock()
 
     def attach(self, tg: Any, parser: argparse.ArgumentParser) -> None:
@@ -646,8 +648,16 @@ class Listener:
         now = time.monotonic()
         if archivable(update, self.channels):
             with self.guard:
-                self.first = self.first if self.first is not None else now
-                self.last = now
+                syncing = self._syncing
+            outcome = (
+                "fallback"
+                if syncing
+                else live_push.apply_push(self.alias, update, self.channels)
+            )
+            if outcome not in ("applied", "duplicate"):
+                with self.guard:
+                    self.first = self.first if self.first is not None else now
+                    self.last = now
         if self.clone_sync and self.cloned_peers:
             peer_id = _update_peer_id(update)
             if peer_id is not None and peer_id in self.cloned_peers:
@@ -712,9 +722,14 @@ class Listener:
         if self.due(now):
             with self.guard:
                 self.first = self.last = None
+                self._syncing = True
             self.synced, self.synced_wall = now, time.time()
             argv = [*self.prefix, "--json", "--max-runtime", LISTEN_SYNC_RUNTIME]
-            result = invoke([*argv, "archive", "sync"], self.parser)
+            try:
+                result = invoke([*argv, "archive", "sync"], self.parser)
+            finally:
+                with self.guard:
+                    self._syncing = False
             if result["exit_code"] != 0:
                 output.note(
                     f"listen: archive sync exit {result['exit_code']}: "
