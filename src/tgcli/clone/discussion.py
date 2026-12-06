@@ -47,9 +47,10 @@ def autoforward_post_id(message, source_channel_id: int) -> int | None:
     return post_id
 
 
-async def unexpected_tail(tg, destination, recorded_last_id, label, expected) -> list:
-    """Messages past the recorded tail that `expected` does not vouch for,
-    oldest first. A recorded tail Telegram no longer has refuses outright."""
+async def scan_tail(
+    tg, destination, recorded_last_id, label, expected
+) -> tuple[list, list]:
+    """Return `(unexpected, full_tail)` past `recorded_last_id`, oldest first."""
     latest = await tg.get_messages(destination, limit=1)
     destination_last_id = latest[0].id if latest else 0
     if recorded_last_id is not None and recorded_last_id > destination_last_id:
@@ -58,12 +59,37 @@ async def unexpected_tail(tg, destination, recorded_last_id, label, expected) ->
         )
     baseline = recorded_last_id or 1
     if destination_last_id <= baseline:
-        return []
+        return [], []
     tail = await tg.get_messages(destination, limit=destination_last_id - baseline)
-    return sorted(
-        (item for item in tail if item.id > baseline and not expected(item)),
-        key=lambda item: item.id,
-    )
+    ordered = sorted((item for item in tail if item.id > baseline), key=lambda i: i.id)
+    unexpected = [item for item in ordered if not expected(item)]
+    return unexpected, ordered
+
+
+async def unexpected_tail(tg, destination, recorded_last_id, label, expected) -> list:
+    """Messages past the recorded tail that `expected` does not vouch for,
+    oldest first. A recorded tail Telegram no longer has refuses outright."""
+    unexpected, _ = await scan_tail(tg, destination, recorded_last_id, label, expected)
+    return unexpected
+
+
+def index_anchors(
+    messages,
+    destination_channel_id: int,
+    cache: dict[DestPostId, DestCommentId | None],
+) -> int:
+    """Populate `cache[dest_post_id] = dest_anchor_id` from auto-forwards in a
+    discussion tail scan, avoiding per-post GetDiscussionMessageRequest RPCs."""
+    indexed = 0
+    for item in messages:
+        post_id = autoforward_post_id(item, destination_channel_id)
+        if post_id is None:
+            continue
+        key = DestPostId(post_id)
+        if key not in cache:
+            cache[key] = DestCommentId(item.id)
+            indexed += 1
+    return indexed
 
 
 async def destination_group(tg, peer_id: int):

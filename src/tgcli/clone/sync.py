@@ -45,6 +45,7 @@ from tgcli.clone import (
     quotes,
     replies,
     resolve,
+    reupload,
     roster,
     send as clone_send,
     state,
@@ -71,6 +72,7 @@ class _ForwardChunk:
     )
     messages: list[Any] = field(default_factory=list)
     message_ids: set[int] = field(default_factory=set)
+    cursor_end: int = 0
 
     @property
     def top_key(self) -> int | None:
@@ -86,19 +88,22 @@ class _ForwardChunk:
         drop_author: bool,
         topic_dest: int | None,
         count: int,
+        *,
+        max_batch: int = clone_send.FORWARD_BATCH_MAX,
     ) -> bool:
         top_key = None if topic_dest in (None, topics.GENERAL_TOPIC_ID) else topic_dest
         return (
             self.leg.kind == leg.kind
             and self.drop_author == drop_author
             and self.top_key == top_key
-            and len(self.messages) + count <= clone_send.FORWARD_BATCH_MAX
+            and len(self.messages) + count <= max_batch
         )
 
     def append(self, messages: list[Any], plan: transport.TransportPlan) -> None:
         self.batches.append((messages, plan))
         self.messages.extend(messages)
         self.message_ids.update(message.id for message in messages)
+        self.cursor_end = max(self.cursor_end, messages[-1].id)
 
 
 def _coalescable(plan: transport.TransportPlan) -> bool:
@@ -396,9 +401,15 @@ class _Run:
             clone_state=clone_state,
             account_alias=account_alias,
             me=me,
-            paces=clone_send.RunPace(),
+            paces=clone_send.RunPace(account_alias=account_alias),
             progress=self.progress,
         )
+        self._forward_batch_max = min(
+            clone_send.FORWARD_BATCH_MAX,
+            self.send.capabilities.forwarded_count_max,
+        )
+        self._dirty_posts_cursor = False
+        self._skipped_since_save = 0
         self.posts_exhausted = False
         self.posts_waiting = False
         self.comments_stalled = clone_state.comments != Comments.ENABLED
@@ -435,6 +446,7 @@ class _Run:
                 chunk.source,
                 chunk.dest,
                 topic_dest=chunk.topic_dest,
+                cursor_end=chunk.cursor_end,
             )
             return
         coalesced_plan = transport.TransportPlan(
@@ -452,6 +464,7 @@ class _Run:
                 chunk.messages,
                 coalesced_plan,
                 topic_dest=chunk.topic_dest,
+                cursor_end=chunk.cursor_end,
             )
         except (*RUN_ABORTING_ERRORS, *TRANSIENT_ERRORS):
             raise
@@ -520,43 +533,79 @@ class _Run:
         """Copy up to max_batches posts (None = exhaust). Sets more on --limit."""
         tg = self.tg
         ran = 0
-        async for event in batching.plan(
-            tg.iter_messages(
+        prefetch_enabled = bool(getattr(self.source_entity, "noforwards", False))
+        prefetcher = (
+            reupload.MediaPrefetcher(
+                tg,
+                self.clone_state,
                 self.source_entity,
-                min_id=self.posts_leg.cursor,
-                reverse=True,
-                wait_time=pace.PAGE_WAIT_S,
+                self.send.paces,
+                self.progress,
             )
-        ):
-            if self.limit_reached():
-                self.more = True
-                break
-            if pace.exhausted():
-                break
-            if isinstance(event, batching.ServiceSkip):
-                await self.flush_forwards()
-                await self._skip_service(event)
-                continue
-            if self.release_waiting:
-                self.release_waiting = False
-            elif not self.comments_stalled:
-                classified = replies.target(
-                    event.messages,
-                    self.posts_leg,
+            if prefetch_enabled
+            else None
+        )
+        self.send.prefetcher = prefetcher
+        stream = aiter(
+            batching.plan(
+                tg.iter_messages(
                     self.source_entity,
-                    comments_stalled=False,
+                    min_id=self.posts_leg.cursor,
+                    reverse=True,
+                    wait_time=pace.PAGE_WAIT_S,
                 )
-                if classified is not None and classified.kind == "deferred":
-                    await self.flush_forwards()
-                    self.posts_waiting = True
-                    break
-            await self.copy_batch(
-                event.messages, self.posts_leg, self.source_entity, self.destination
             )
-            ran += 1
-            if max_batches is not None and ran >= max_batches:
-                break
-        await self.flush_forwards()
+        )
+        try:
+            queued = await anext(stream, None)
+            while queued is not None:
+                event = queued
+                if self.limit_reached():
+                    self.more = True
+                    break
+                if pace.exhausted():
+                    break
+                if isinstance(event, batching.ServiceSkip):
+                    await self._skip_service(event)
+                    queued = await anext(stream, None)
+                    continue
+                if self.release_waiting:
+                    self.release_waiting = False
+                elif not self.comments_stalled:
+                    classified = replies.target(
+                        event.messages,
+                        self.posts_leg,
+                        self.source_entity,
+                        comments_stalled=False,
+                    )
+                    if classified is not None and classified.kind == "deferred":
+                        await self.flush_forwards()
+                        self.posts_waiting = True
+                        break
+                need_next = max_batches is None or (ran + 1) < max_batches
+                queued = await anext(stream, None) if need_next else None
+                if (
+                    prefetcher is not None
+                    and queued is not None
+                    and isinstance(queued, batching.Batch)
+                    and not self.limit_reached()
+                ):
+                    prefetcher.schedule(queued.messages)
+                await self.copy_batch(
+                    event.messages, self.posts_leg, self.source_entity, self.destination
+                )
+                ran += 1
+                if max_batches is not None and ran >= max_batches:
+                    break
+            await self.flush_forwards()
+            if self._dirty_posts_cursor:
+                state.save(self.clone_state)
+                self._dirty_posts_cursor = False
+                self._skipped_since_save = 0
+        finally:
+            if prefetcher is not None:
+                await prefetcher.close()
+                self.send.prefetcher = None
         return ran
 
     async def _skip_service(self, event) -> None:
@@ -565,6 +614,7 @@ class _Run:
         if self.forum and isinstance(
             source_message.action, types.MessageActionTopicCreate
         ):
+            await self.flush_forwards()
             if clone_state.topic_dest_for(source_message.id) is None:
                 await topics.create_topic(
                     self.tg,
@@ -577,10 +627,22 @@ class _Run:
                     icon_emoji_id=getattr(source_message.action, "icon_emoji_id", None),
                 )
                 self.counters["topics_created"] += 1
-        else:
-            self.counters["skipped_service"] += 1
+            self.posts_leg.cursor = event.message_id
+            state.save(clone_state)
+            self._dirty_posts_cursor = False
+            self._skipped_since_save = 0
+            return
+        self.counters["skipped_service"] += 1
+        if self._pending is not None and self._pending.leg.kind == "posts":
+            self._pending.cursor_end = max(self._pending.cursor_end, event.message_id)
+            return
         self.posts_leg.cursor = event.message_id
-        state.save(clone_state)
+        self._dirty_posts_cursor = True
+        self._skipped_since_save += 1
+        if self._skipped_since_save >= 50:
+            state.save(clone_state)
+            self._dirty_posts_cursor = False
+            self._skipped_since_save = 0
 
     async def copy_batch(self, messages, leg: legs.AnyLeg, source, dest) -> None:
         clone_state = self.clone_state
@@ -640,10 +702,14 @@ class _Run:
         if _coalescable(plan):
             drop_author = clone_send.drops_author(leg, messages)
             if self._pending is not None and not self._pending.accepts(
-                leg, drop_author, topic_dest, len(messages)
+                leg,
+                drop_author,
+                topic_dest,
+                len(messages),
+                max_batch=self._forward_batch_max,
             ):
                 await self.flush_forwards()
-            if len(messages) >= clone_send.FORWARD_BATCH_MAX:
+            if len(messages) >= self._forward_batch_max:
                 await self._send_one(
                     list(messages), plan, leg, source, dest, topic_dest=topic_dest
                 )
@@ -657,7 +723,7 @@ class _Run:
                     topic_dest=topic_dest,
                 )
             self._pending.append(list(messages), plan)
-            if len(self._pending.messages) >= clone_send.FORWARD_BATCH_MAX:
+            if len(self._pending.messages) >= self._forward_batch_max:
                 await self.flush_forwards()
             return
         await self.flush_forwards()
@@ -666,8 +732,19 @@ class _Run:
         )
 
     async def _send_one(
-        self, messages, plan, leg: legs.AnyLeg, source, dest, *, topic_dest=None
+        self,
+        messages,
+        plan,
+        leg: legs.AnyLeg,
+        source,
+        dest,
+        *,
+        topic_dest=None,
+        cursor_end: int | None = None,
     ) -> None:
+        if leg.kind == "posts":
+            self._dirty_posts_cursor = False
+            self._skipped_since_save = 0
         try:
             sent = await quotes.send_with_degrade(
                 lambda active_plan: clone_send.forward_batch(
@@ -678,6 +755,7 @@ class _Run:
                     list(messages),
                     active_plan,
                     topic_dest=topic_dest,
+                    cursor_end=cursor_end,
                 ),
                 list(messages),
                 plan,

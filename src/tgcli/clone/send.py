@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import shutil
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -36,18 +35,31 @@ from tgcli.transfer import media_byte_size
 
 
 class RunPace:
-    """Adaptive request spacing for one sync run, shared by both of its legs."""
+    """Adaptive per-bucket request spacing shared by one sync run."""
 
-    def __init__(self) -> None:
+    def __init__(self, account_alias: str | None = None) -> None:
+        self.forward = pace.Pace(
+            pace.SEND_INTERVAL_S,
+            min_interval=pace.SEND_MIN_INTERVAL_S,
+            max_interval=pace.SEND_MAX_INTERVAL_S,
+            per_item_interval=pace.FORWARD_PER_ITEM_S,
+            hourly_budget=pace.FORWARD_HOURLY_BUDGET,
+            bucket="forward",
+            account_alias=account_alias,
+        )
         self.send = pace.Pace(
             pace.SEND_INTERVAL_S,
             min_interval=pace.SEND_MIN_INTERVAL_S,
             max_interval=pace.SEND_MAX_INTERVAL_S,
+            bucket="send",
+            account_alias=account_alias,
         )
         self.media = pace.Pace(
             pace.MEDIA_INTERVAL_S,
             min_interval=pace.MEDIA_MIN_INTERVAL_S,
             max_interval=pace.MEDIA_MAX_INTERVAL_S,
+            bucket="media",
+            account_alias=account_alias,
         )
 
 
@@ -66,6 +78,7 @@ class SendRun:
     reforward_cache: dict | None = field(default_factory=dict)
     poll_votes: list = field(default_factory=list)
     mention_cache: dict[int, Any] = field(default_factory=dict)
+    prefetcher: reupload.MediaPrefetcher | None = None
     capabilities: capabilities_mod.AccountCapabilities = field(init=False)
 
     def __post_init__(self) -> None:
@@ -152,6 +165,11 @@ async def reupload_batch(
         async def fetch_one(
             message, semaphore: asyncio.Semaphore | None = None
         ) -> None:
+            if run.prefetcher is not None:
+                prefetched = await run.prefetcher.wait_for(message.id)
+                if prefetched is not None:
+                    downloads[message.id] = prefetched
+                    return
             if (cached := reupload.cached_download(message, cache)) is not None:
                 downloads[message.id] = cached
                 return
@@ -542,7 +560,9 @@ async def send_caption_rests(
                 no_webpage=True,
                 entities=chunk_entities,
             )
-            journal.begin(run.clone_state, leg, "rest", [message.id])
+            journal.begin(
+                run.clone_state, leg, "rest", [message.id], random_ids=[random_id]
+            )
             try:
                 response = await _send_without_unavailable_emoji(
                     run, request, [message]
@@ -676,6 +696,7 @@ async def forward_batch(
     plan,
     *,
     topic_dest=None,
+    cursor_end: int | None = None,
 ):
     """Copy one batch, by the transport ``plan`` chose, and record it."""
     tg = run.tg
@@ -707,14 +728,14 @@ async def forward_batch(
             )
     mode = plan.mode
     overflow = []
-    journal.begin(clone_state, leg, "batch", source_ids)
+    journal.begin(clone_state, leg, "batch", source_ids, random_ids=random_ids)
     if proven is not None:
         group, group_message_id = proven
         mode = "forwarded"
         run.audit(
             "clone-sync-reforward", source_ids, group_message_ids=[group_message_id]
         )
-        response = await run.paces.send.call(
+        response = await run.paces.forward.call(
             lambda: tg(
                 functions.messages.ForwardMessagesRequest(
                     from_peer=group,
@@ -724,7 +745,8 @@ async def forward_batch(
                     drop_author=False,
                     top_msg_id=top_msg_id,
                 ),
-            )
+            ),
+            weight=len(source_ids),
         )
     elif plan.mode == "snapshots":
         rendered_text, rendered_entities, poll_marker = await snapshot.render(
@@ -763,7 +785,9 @@ async def forward_batch(
             drop_author=drops_author(leg, messages),
             top_msg_id=top_msg_id,
         )
-        response = await run.paces.send.call(lambda: tg(request))
+        response = await run.paces.forward.call(
+            lambda: tg(request), weight=len(source_ids)
+        )
     else:
         response = await reupload_batch(
             run,
@@ -779,10 +803,14 @@ async def forward_batch(
             overflow=overflow,
         )
 
+    final_cursor = (
+        max(source_ids[-1], cursor_end) if cursor_end is not None else source_ids[-1]
+    )
+
     def record(destination_ids):
         for source_id, destination_id in zip(source_ids, destination_ids, strict=True):
             leg.record_raw_mapping(source_id, destination_id)
-        leg.cursor = source_ids[-1]
+        leg.cursor = max(leg.cursor, final_cursor)
 
     destination_ids = _settle(
         run, leg, response, random_ids, "the complete cloned batch", record
@@ -796,5 +824,5 @@ async def forward_batch(
         threaded=reply_to is not None,
     )
     if mode == "reuploaded":
-        shutil.rmtree(reupload.cache_dir(clone_state), ignore_errors=True)
+        reupload.clear_batch_cache(clone_state, source_ids)
     return len(source_ids), mode, plan.reply_flattened, plan.quote_flattened

@@ -569,9 +569,18 @@ class CloneCommentsClient(CloneReuploadClient):
         if entity is self.source_group and limit == 0:
             return SimpleNamespace(total=len(self.comments))
         if entity is self.destination_group:
+            reverse_anchors = {
+                anchor_id: post_id for post_id, anchor_id in self.anchor_ids.items()
+            }
             return [
                 self.group_tail.get(
-                    item_id, anchor(item_id, 2, source_channel_id=999, chat=888)
+                    item_id,
+                    anchor(
+                        item_id,
+                        reverse_anchors.get(item_id, 1_000_000_000 + item_id),
+                        source_channel_id=999,
+                        chat=888,
+                    ),
                 )
                 for item_id in range(
                     self.group_last_id, max(self.group_last_id - limit, 0), -1

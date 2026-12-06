@@ -78,7 +78,7 @@ async def sync_phase(
             tg, clone_state.discussion_destination_peer_id
         )
         resolve_ctx.destination_group = group
-    await journal.guard_tail(
+    tail = await journal.guard_tail(
         tg,
         group,
         leg,
@@ -89,6 +89,8 @@ async def sync_phase(
             or discussion.autoforward_post_id(item, destination.id) is not None
         ),
     )
+    if (anchor_cache := getattr(resolve_ctx, "anchor_cache", None)) is not None:
+        discussion.index_anchors(tail, destination.id, anchor_cache)
     resolve_ctx.source_group = source_group
     resolve_ctx.source_channel_id = source_channel.id
     resolve_ctx.destination = destination
@@ -103,10 +105,16 @@ async def sync_phase(
             )
         )
     )
+    pending_cursor_skips = 0
+    cursor_save_batch = 50
 
-    async def _flush() -> None:
+    async def _flush(*, save_cursor: bool = True) -> None:
+        nonlocal pending_cursor_skips
         if flush is not None:
             await flush()
+        if save_cursor and pending_cursor_skips:
+            state.save(clone_state)
+            pending_cursor_skips = 0
 
     while True:
         try:
@@ -127,18 +135,21 @@ async def sync_phase(
             await _flush()
             return False
         if isinstance(event, batching.ServiceSkip):
-            await _flush()
+            await _flush(save_cursor=False)
             counters["skipped_service"] += 1
             leg.cursor = event.message_id
+            pending_cursor_skips += 1
         elif (posts := _anchor_posts(event.messages, source_channel.id)) is not None:
-            await _flush()
+            await _flush(save_cursor=False)
             if not posts_exhausted and any(
                 post_id > clone_state.cursor for post_id in posts.values()
             ):
+                await _flush()
                 return False
             resolve_ctx.anchors.update(posts)
             counters["skipped_autoforward"] += len(posts)
             leg.cursor = event.messages[-1].id
+            pending_cursor_skips += 1
         else:
             classified = replies.target(
                 event.messages,
@@ -150,7 +161,10 @@ async def sync_phase(
             if classified is not None and classified.kind == "deferred":
                 await _flush()
                 return False
+            pending_cursor_skips = 0
             await copy_batch(event.messages, leg, source_group, group)
             continue
-        state.save(clone_state)
+        if pending_cursor_skips >= cursor_save_batch:
+            state.save(clone_state)
+            pending_cursor_skips = 0
     return False
