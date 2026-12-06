@@ -310,10 +310,13 @@ async def test_private_channel_link_resolves_cached_entity_without_iter_dialogs(
     marked = -1_000_000_000_000 - 987654
     seen = {"input": [], "requests": [], "iter_dialogs": 0}
 
-    class CachedPrivateClient:
-        async def get_input_entity(self, peer):
+    class CachedSession:
+        def get_input_entity(self, peer):
             seen["input"].append(peer)
-            return types.InputChannel(channel_id=987654, access_hash=12345)
+            return types.InputPeerChannel(channel_id=987654, access_hash=12345)
+
+    class CachedPrivateClient:
+        session = CachedSession()
 
         async def __call__(self, request):
             seen["requests"].append(request)

@@ -168,7 +168,12 @@ def _extract_users(result) -> dict[int, dict[str, Any]]:
 async def _poll_common(
     tg, cursor: ChangesCursor, *, skipped: dict, private_deletes: bool = False
 ) -> tuple[
-    list[dict], dict[int, dict[str, Any]], ChangesCursor, bool, list, BaseException | None
+    list[dict],
+    dict[int, dict[str, Any]],
+    ChangesCursor,
+    bool,
+    list,
+    BaseException | None,
 ]:
     """Read the difference slice by slice.
 

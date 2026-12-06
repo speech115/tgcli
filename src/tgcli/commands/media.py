@@ -128,19 +128,26 @@ def destination_for(name: str, requested: str | None) -> Path:
 
 
 async def _resolve_private_entity(tg, channel_id: int, account_alias: str):
-    marked = -1_000_000_000_000 - channel_id
-    try:
-        input_entity = await tg.get_input_entity(marked)
-        fetched = await tg(functions.channels.GetChannelsRequest([input_entity]))
-        for chat in getattr(fetched, "chats", None) or ():
-            if isinstance(chat, types.Channel) and chat.id == channel_id:
-                return chat
-    except (
-        ValueError,
-        telethon_errors.ChannelInvalidError,
-        telethon_errors.ChannelPrivateError,
-    ):
-        pass
+    session_store = getattr(tg, "session", None)
+    if session_store is not None and hasattr(session_store, "get_input_entity"):
+        marked = -1_000_000_000_000 - channel_id
+        try:
+            cached = session_store.get_input_entity(marked)
+        except ValueError:
+            cached = None
+        if isinstance(cached, types.InputPeerChannel):
+            try:
+                input_ch = types.InputChannel(cached.channel_id, cached.access_hash)
+                fetched = await tg(functions.channels.GetChannelsRequest([input_ch]))
+                for chat in getattr(fetched, "chats", None) or ():
+                    if isinstance(chat, types.Channel) and chat.id == channel_id:
+                        return chat
+            except (
+                ValueError,
+                telethon_errors.ChannelInvalidError,
+                telethon_errors.ChannelPrivateError,
+            ):
+                pass
     async for dialog in tg.iter_dialogs():
         entity = dialog.entity
         if isinstance(entity, types.Channel) and entity.id == channel_id:
