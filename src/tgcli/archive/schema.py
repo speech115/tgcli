@@ -134,9 +134,7 @@ def _ensure_indexes(conn: sqlite3.Connection) -> None:
         "idx_transcripts_media_queue",
         "idx_transcripts_status",
     }
-    cols = {
-        row[1] for row in conn.execute("PRAGMA table_info(sync_state)").fetchall()
-    }
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(sync_state)").fetchall()}
     need_indexes = not (wanted <= existing)
     need_channel_pts = "channel_pts" not in cols
     if not need_indexes and not need_channel_pts:
