@@ -889,31 +889,27 @@ class Listener:
                         from tgcli.clone import sync as clone_sync_mod
 
                         pace.reset(float(CLONE_SYNC_RUNTIME))
-                        prev_retries = getattr(self._tg, "_request_retries", None)
-                        prev_flood = getattr(self._tg, "flood_sleep_threshold", None)
-                        if prev_retries is not None:
-                            self._tg._request_retries = 0
-                        if prev_flood is not None:
-                            self._tg.flood_sleep_threshold = 0
-                        try:
-                            loop.run(
-                                clone_sync_mod.sync_text(
-                                    self._tg,
-                                    source_ref,
+
+                        async def _sync_edits(
+                            tg_client: Any = self._tg,
+                            ref: str = source_ref,
+                            edit_batch: list[Any] = edits,
+                        ) -> None:
+                            async with session.mutation_safe_scope(tg_client):
+                                await clone_sync_mod.sync_text(
+                                    tg_client,
+                                    ref,
                                     self.alias,
-                                    pending_edits=edits,
+                                    pending_edits=edit_batch,
                                 )
-                            )
+
+                        try:
+                            loop.run(_sync_edits())
                             continue
                         except Exception as exc:
                             output.note(
                                 f"listen: clone live edit sync {source_ref}: {exc}"
                             )
-                        finally:
-                            if prev_retries is not None:
-                                self._tg._request_retries = prev_retries
-                            if prev_flood is not None:
-                                self._tg.flood_sleep_threshold = prev_flood
                     result = invoke([*argv, "clone", "sync", source_ref], self.parser)
                     if result["exit_code"] != 0:
                         output.note(
