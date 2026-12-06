@@ -1,5 +1,5 @@
 #!/bin/sh
-guide=https://github.com/speech115/tgcli/blob/main/INSTALL_FOR_AGENTS.md
+guide=https://github.com/speech115/telex/blob/main/INSTALL_FOR_AGENTS.md
 PATH="$HOME/.local/bin:$PATH"
 if [ -d "$HOME/.local/share/uv/tools/tg-harness" ]; then
   echo "The retired speech115/tg (tg-harness) is installed and also provides a tg command. Replace it with tgcli by following $guide."

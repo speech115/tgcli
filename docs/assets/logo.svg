@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="tgcli">
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="Telex">
 <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#37bbfe"/><stop offset="1" stop-color="#1a8ad5"/></linearGradient></defs>
 <rect width="128" height="128" rx="30" fill="url(#g)"/>
 <path d="M30 34 h68 a12 12 0 0 1 12 12 v34 a12 12 0 0 1 -12 12 h-38 l-18 14 v-14 h-12 a12 12 0 0 1 -12 -12 v-34 a12 12 0 0 1 12 -12 z" fill="#fff"/>

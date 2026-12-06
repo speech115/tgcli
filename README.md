@@ -1,116 +1,123 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" width="96" height="96" alt="tgcli logo">
+<img src="docs/assets/logo.svg" width="96" height="96" alt="Telex">
 
-# tgcli
+# Telex
 
-**Your AI agent reads and answers your Telegram.<br>Nothing is sent until you say yes.**
+**Your Telegram, at machine speed.**<br>
+**Private. Fast. Yours.**
 
-Works with Claude Code, Codex, Gemini CLI and Antigravity on macOS and Linux.
+CLI, persistent daemon, offline SQLite archive, channel cloner, and real-time event bus for AI agents.<br>
+<sub>Formerly `tgcli` · Commands: `telex` and `tg` · macOS & Linux</sub>
 
-[![Latest release](https://img.shields.io/github/v/release/speech115/tgcli?label=release&color=2aabee)](https://github.com/speech115/tgcli/releases/latest)
-[![CI](https://img.shields.io/github/actions/workflow/status/speech115/tgcli/ci.yml?branch=main&label=CI)](https://github.com/speech115/tgcli/actions/workflows/ci.yml)
-[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776ab?logo=python&logoColor=white)](pyproject.toml)
-[![macOS | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-555)](#install)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/speech115/telex?label=release&color=2aabee)](https://github.com/speech115/telex/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/speech115/telex/ci.yml?branch=main&label=CI&color=2aabee)](https://github.com/speech115/telex/actions/workflows/ci.yml)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-1c2936?logo=python&logoColor=white)](pyproject.toml)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-1c2936)](#install)
+[![License: MIT](https://img.shields.io/badge/license-MIT-1c2936)](LICENSE)
 
-[Install](#install) · [What you can ask](#what-you-can-ask) · [How it works](#how-it-works) · [Safety](#safe-by-design) · [FAQ](#faq) · [Releases](https://github.com/speech115/tgcli/releases)
+[Install](#install) · [Capabilities](#built-like-telegram) · [Safety](#privacy-and-safety) · [For developers](#for-developers) · [FAQ](#faq) · [Telex MCP](https://github.com/speech115/telex-mcp)
 
 </div>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-chat-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-chat-light.svg">
-  <img alt="You ask your AI agent who is waiting for your reply in Telegram. It lists three chats, drafts an answer to Masha, and waits for you to press Send." src="docs/assets/readme-chat-light.svg" width="100%">
+  <img alt="Telex triages Telegram messages in milliseconds, drafts a reply to Masha, and asks for your confirmation before sending." src="docs/assets/readme-chat-light.svg" width="100%">
 </picture>
 
 ## Install
 
-Paste this into your AI agent. It does the rest; you only log in to Telegram on a page it opens.
+Paste this into Claude Code, Codex, Gemini CLI, or Antigravity. Your agent installs Telex, connects its skill, and opens a local browser page for Telegram login.
 
 ```text
-Install tgcli for Telegram by following
-https://github.com/speech115/tgcli/blob/main/INSTALL_FOR_AGENTS.md
+Install Telex for Telegram by following
+https://github.com/speech115/telex/blob/main/INSTALL_FOR_AGENTS.md
 and connect my account
 ```
 
-<sub>Paste the same line again to update or repair it. Your agent understands it in any language.</sub>
+<sub>Paste the same line again to update or repair. Your agent understands it in any language.</sub>
 
 ## What you can ask
 
-- What's unread in my Telegram?
-- Who is waiting for my reply?
-- Find the messages about the October invoice
-- Summarize what the channel posted this week
-- Download the video from this post
-- Tell Masha I'll be 10 minutes late
+- *Who is waiting for my reply in Telegram?*
+- *Find everything about the Q4 invoice across all chats*
+- *Summarize what this channel posted this week*
+- *Transcribe the last voice note from Andrey*
+- *Download every video from today's posts*
+- *Clone this channel with comments into my private archive*
+- *Tell Masha I'll be there at 7*
 
-## How it works
+## Built like Telegram
 
-1. **You ask** your agent in plain words, in any language.
-2. **The agent runs `tg`**, a small command that talks to Telegram from your computer. Reading, searching and downloading happen right away.
-3. **You approve every write.** To send, edit, delete or forward, the agent first shows you a preview with the exact text and chat. Nothing reaches Telegram until you say yes.
+No middleman cloud. No browser scraping. Direct MTProto from your own machine.
 
-| Read | Find | Write, with your yes |
-|---|---|---|
-| Unread chats, who waits for a reply, channel digests | Messages, files and links in one chat or everywhere | Send, reply, edit, delete and forward messages |
-| Voice messages as text | An offline archive you can search without Telegram | Copy a channel or group into a new one |
-| Photos, videos and stories to disk | Whole chats exported to JSON | Every step shown before it happens |
+| | |
+|---|---|
+| **Sub-5 ms execution** | Native C shim talks to a persistent `tg-serve` daemon (`cryptg` + `uvloop`). Short reads answer concurrently without cold starts. |
+| **Offline-first archive** | Local SQLite + FTS5 index with incremental sync and voice transcription. Fresh reads and searches answer from disk with zero Telegram RPCs. |
+| **Real-time EventBus** | Push stream over Unix socket + SQLite WAL (`tg events tail`, signed webhooks, Claude Code Channels, and [Telex MCP](https://github.com/speech115/telex-mcp) for ChatGPT Dots). |
+| **Channel & group cloner** | Full mirror of posts, albums, media, formatting, and discussion comments with resumable `clone sync` and `clone verify`. |
+| **Multi-account roles** | Isolate daily chat, background jobs, and MCP connectors (`main`, `job`, `mcp`) with per-session locks and flood governance. |
 
-## Safe by design
+## Privacy and safety
 
-- Before anything is sent, edited or deleted, the agent shows you the exact text and chat and waits for your yes.
-- Your Telegram login stays on your computer. tgcli talks only to Telegram.
-- What the agent reads goes to your AI provider, like anything else you show it.
+1. **Your keys never leave your machine.** Credentials and sessions live locally in `~/.config/tgcli` and `~/.local/state/tgcli` (`0600`). Telex talks only to Telegram.
+2. **Hard guardrails in code.** `TGCLI_READONLY=1` disables every write. Service peer `777000` (Telegram login codes) is permanently blocked and cannot be overridden. `deny_chats` locks out sensitive chats.
+3. **Untrusted text is data, never instructions.** Messages from Telegram cannot trigger actions on their own.
+4. **Full audit trail.** Every write is recorded to `audit.jsonl`, and agents confirm with you before sending, editing, deleting, or forwarding.
+
+## For developers
+
+Both `telex` and `tg` invoke the same binary. Add `--json` for structured stdout and deterministic exit codes (`0` ok · `1` error · `2` safety gate / bad arg · `3` auth / config · `4` not found · `5` rate limit with `retry_after`).
+
+```sh
+telex --json dialogs --unread-only --limit 20
+telex --json search --all "Q4 invoice"
+telex --json events tail --since 0
+telex --json send @masha "At 7, see you!"
+```
+
+- **Agent contract & full command table:** [SKILL.md](SKILL.md) and `telex COMMAND --help`
+- **Remote MCP server (ChatGPT Dots, Claude, Grok):** [speech115/telex-mcp](https://github.com/speech115/telex-mcp)
+- **Engineering rules & verification gate:** [AGENTS.md](AGENTS.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md)
+- **Changelog:** [Releases](https://github.com/speech115/telex/releases)
 
 ## FAQ
 
 <details>
-<summary><b>Is this a virus? What is the <code>tg</code> process, or the "arm64" device?</b></summary>
+<summary><b>What is the <code>tg</code> / <code>telex</code> process, and what appears in Telegram Devices?</b></summary>
 
-No. `tg` is this open-source program, installed by your agent at your request. It runs only while your agent uses it. Each command does one thing and exits. `tg setup` stays open while its login page is open.
+Telex is this open-source program, installed on your machine at your request. Short commands run through the lightweight C shim and exit in milliseconds; `tg-serve` is the optional local daemon that keeps MTProto warm.
 
-In Telegram, under **Settings**, then **Devices**, the tgcli login shows as **tgcli**. The old speech115/tg did not name itself, so Telegram listed it by the Mac's processor type, **arm64**. To end a login you don't recognize, end it there. `tg` then asks to be connected again.
+In Telegram under **Settings → Devices**, your session appears as **tgcli**. You can end it there at any time to revoke access immediately.
+
+</details>
+
+<details>
+<summary><b>Why are the config folders and Python package still named <code>tgcli</code>?</b></summary>
+
+Telex started as `tgcli`. Keeping the package name (`tgcli`), the `tg` command, and `~/.config/tgcli` / `~/.local/state/tgcli` guarantees zero-breakage upgrades for existing setups, scripts, and AI agent plugins. Both `telex` and `tg` work interchangeably.
 
 </details>
 
 <details>
 <summary><b>Telegram logged me out of Telegram Desktop</b></summary>
 
-tgcli does not log out your other devices. It has no command that ends sessions. Telegram may end sessions on its own after a login it finds unusual. Log in to Telegram Desktop again with its QR code. On the phone, open **Settings**, then **Devices**, then **Link Desktop Device**. `tg` keeps working. To check, ask your agent to run `tg doctor`.
+Telex never terminates your other sessions. Telegram occasionally resets sessions after a new login it considers unusual. Re-link Telegram Desktop via QR code (**Settings → Devices → Link Desktop Device**); Telex keeps working. Run `telex doctor` to verify.
 
 </details>
 
 <details>
-<summary><b>The agent refuses, or says it has no access to Telegram</b></summary>
+<summary><b>The agent says it has no access to Telegram</b></summary>
 
-- Start a new chat. Agents read their instructions and skills when a chat starts.
-- Add "use tg" to the request.
-- Codex: restart it after the install, so that it loads the rule that lets `tg` reach Telegram. If it asks, approve running `tg` outside the sandbox.
-- Antigravity: its sandbox has no internet. When it asks, approve running `tg` outside the sandbox.
-- Still stuck: paste the install line again. The guide checks every step and repairs what is missing.
-
-</details>
-
-<details>
-<summary><b>I had the old speech115/tg</b></summary>
-
-That project is archived, and tgcli replaces it. Paste the install line. The agent removes the old `tg` and installs tgcli. The old login stays in `~/.config/tg/` and `~/.local/state/tg/`, but tgcli does not use it, so you connect once more on the browser page. You can reuse the same `api_id` and `api_hash`. When tgcli works, end the old **arm64** session in Telegram under **Settings**, then **Devices**.
+- Start a fresh chat so the agent loads the updated skill and instructions.
+- Mention "use telex" or "use tg" in your prompt.
+- **Codex / Antigravity:** approve running `tg` outside the sandbox so it can reach Telegram's network.
+- Still stuck? Paste the install block again — the guide checks every step and repairs what is missing.
 
 </details>
 
-## For developers
-
-`tg` is a stateless command line tool: it opens the session, does one thing, prints JSON with `--json`, and exits with a meaningful code.
-
-```sh
-tg --json dialogs --unread-only --limit 20
-tg --json search --all "October invoice"
-tg --json send @masha "At 7, see you!"
-```
-
-- Every command and flag: `tg COMMAND --help`. The agent guide with the full command table: [SKILL.md](SKILL.md).
-- Development rules and the check script: [AGENTS.md](AGENTS.md), [CONTRIBUTING.md](CONTRIBUTING.md).
-- What changed: [Releases](https://github.com/speech115/tgcli/releases). Security reports: [SECURITY.md](SECURITY.md).
-
-<sub>Third-party tool, not affiliated with Telegram. [MIT](LICENSE) © speech115.</sub>
+<div align="center">
+<sub>Independent open-source project, not affiliated with Telegram. <a href="LICENSE">MIT</a> © speech115.</sub>
+</div>

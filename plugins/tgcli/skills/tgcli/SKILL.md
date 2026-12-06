@@ -1,9 +1,9 @@
 ---
 name: tgcli
-description: Stateless Telegram CLI for reading dialogs, searching, message correspondence, downloading media, local archiving, and copying channels, supergroups, and private dialogs. Use it for any live Telegram task.
+description: Telex (`tg` / `telex`) — fast Telegram CLI, daemon, archive, cloner, and real-time event bus for humans and AI agents. Use it for any live Telegram task.
 ---
 
-# tgcli
+# Telex (`tg` / `telex`)
 
 `tg` opens the account session, does one operation, and exits. Short reads
 (`dialogs`, `read`, `search`, `message`, `info`, `resolve`, `media manifest`)

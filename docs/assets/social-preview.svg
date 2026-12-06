@@ -1,38 +1,42 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
 <defs>
 <linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#37bbfe"/><stop offset="1" stop-color="#1a8ad5"/></linearGradient>
-<radialGradient id="glow" cx="0.85" cy="0.2" r="0.7"><stop offset="0" stop-color="#2aabee" stop-opacity="0.22"/><stop offset="1" stop-color="#2aabee" stop-opacity="0"/></radialGradient>
+<radialGradient id="glow" cx="0.82" cy="0.22" r="0.72"><stop offset="0" stop-color="#2aabee" stop-opacity="0.24"/><stop offset="1" stop-color="#2aabee" stop-opacity="0"/></radialGradient>
 </defs>
 <rect width="1280" height="640" fill="#0e1621"/>
 <rect width="1280" height="640" fill="url(#glow)"/>
-<g transform="translate(96,120)">
-<rect width="104" height="104" rx="25" fill="url(#g)"/>
+
+<g transform="translate(88,108)">
+<rect width="104" height="104" rx="26" fill="url(#g)"/>
 <g transform="scale(0.8125)">
 <path d="M30 34 h68 a12 12 0 0 1 12 12 v34 a12 12 0 0 1 -12 12 h-38 l-18 14 v-14 h-12 a12 12 0 0 1 -12 -12 v-34 a12 12 0 0 1 12 -12 z" fill="#fff"/>
 <path d="M42 52 l14 11 l-14 11" fill="none" stroke="#1d8fdb" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M64 75 h22" stroke="#1d8fdb" stroke-width="7" stroke-linecap="round"/>
 </g>
 </g>
-<g font-family="Inter, sans-serif">
-<text x="96" y="318" font-size="96" font-weight="800" fill="#ffffff" letter-spacing="-3">tgcli</text>
-<text x="96" y="380" font-size="34" font-weight="500" fill="#c9d6e2">Your AI agent reads and answers</text>
-<text x="96" y="424" font-size="34" font-weight="500" fill="#c9d6e2">your Telegram.</text>
-<text x="96" y="474" font-size="34" font-weight="700" fill="#2aabee">Nothing is sent until you say yes.</text>
-<g font-size="20" font-weight="600" fill="#8ca1b5">
-<text x="96" y="556">Claude Code  ·  Codex  ·  Gemini CLI  ·  Antigravity</text>
+
+<g font-family='ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+<text x="88" y="314" font-size="108" font-weight="800" fill="#ffffff" letter-spacing="-4">Telex</text>
+<text x="88" y="382" font-size="34" font-weight="500" fill="#c9d6e2">Your Telegram, at machine speed.</text>
+<text x="88" y="434" font-size="34" font-weight="700" fill="#2aabee">Private. Fast. Yours.</text>
+<text x="88" y="544" font-size="19" font-weight="600" fill="#7c96ae">CLI  ·  Daemon  ·  SQLite Archive  ·  Cloner  ·  MCP Events</text>
 </g>
-</g>
-<g transform="translate(760,150)" font-family="Inter, sans-serif">
-<rect x="0" y="0" width="430" height="340" rx="24" fill="#17212b" stroke="#253546" stroke-width="2"/>
-<rect x="142" y="28" width="262" height="50" rx="18" fill="#2b5278"/>
-<text x="162" y="60" font-size="20" fill="#fff">Tell Masha: at 7</text>
-<rect x="26" y="100" width="378" height="210" rx="20" fill="#2a2618" stroke="#6b5a2a" stroke-width="2"/>
-<text x="50" y="142" font-size="18" font-weight="600" fill="#e0c068">PREVIEW · waiting for you</text>
-<text x="50" y="184" font-size="22" fill="#e8eef4">Send to Masha:</text>
-<text x="50" y="216" font-size="22" fill="#e8eef4">“At 7, see you!”</text>
-<rect x="50" y="244" width="140" height="44" rx="22" fill="#2aabee"/>
-<text x="120" y="273" font-size="19" font-weight="700" fill="#fff" text-anchor="middle">Send</text>
-<rect x="206" y="244" width="140" height="44" rx="22" fill="#2a3a4b"/>
-<text x="276" y="273" font-size="19" font-weight="600" fill="#c9d6e2" text-anchor="middle">Cancel</text>
+
+<g transform="translate(756,124)" font-family='ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+<rect x="0" y="0" width="436" height="392" rx="24" fill="#17212b" stroke="#243447" stroke-width="2"/>
+<text x="32" y="52" font-size="14" font-weight="700" letter-spacing="1.2" fill="#37bbfe">ENGINEERED FOR AI AGENTS</text>
+<line x1="32" y1="74" x2="404" y2="74" stroke="#243447"/>
+
+<text x="32" y="122" font-size="22" font-weight="700" fill="#ffffff">&lt; 5 ms native shim</text>
+<text x="32" y="150" font-size="16" fill="#8ca1b5">Persistent daemon · cryptg + uvloop</text>
+
+<text x="32" y="206" font-size="22" font-weight="700" fill="#ffffff">Offline SQLite FTS5 archive</text>
+<text x="32" y="234" font-size="16" fill="#8ca1b5">Zero-RPC local reads and search</text>
+
+<text x="32" y="290" font-size="22" font-weight="700" fill="#ffffff">Real-time EventBus &amp; MCP</text>
+<text x="32" y="318" font-size="16" fill="#8ca1b5">ChatGPT Dots · Claude · Codex · Grok</text>
+
+<rect x="32" y="344" width="372" height="1" fill="#243447"/>
+<text x="32" y="372" font-size="15" font-weight="600" fill="#2aabee">github.com/speech115/telex</text>
 </g>
 </svg>
