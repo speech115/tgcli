@@ -105,7 +105,12 @@ async def _probe_if_needed(
 
 def _collect_password(*, password_stdin: bool) -> str | None:
     if password_stdin:
-        return sys.stdin.readline().rstrip("\n")
+        value = sys.stdin.readline().rstrip("\r\n")
+        if not value:
+            raise ConfigError(
+                "cloud password required; pass a non-empty password on stdin"
+            )
+        return value
     if desktop.dialog_available():
         return desktop.ask_secret("tgcli", "Telegram cloud password", hidden=True)
     return None

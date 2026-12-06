@@ -666,11 +666,23 @@ static void exec_fallback(int argc, char **argv, const char *python_bin) {
 
 static bool keep_enabled(void) {
     const char *raw = getenv("TGCLI_KEEP");
-    if (!raw || raw[0] == '\0') return true;
+    if (!raw) return true;
+    while (*raw && isspace((unsigned char)*raw)) raw++;
+    if (*raw == '\0') return true;
     char *end = NULL;
     long v = strtol(raw, &end, 10);
-    if (!end || *end != '\0' || v <= 0) return false;
+    if (!end || end == raw) return false;
+    while (*end && isspace((unsigned char)*end)) end++;
+    if (*end != '\0' || v <= 0) return false;
     return true;
+}
+
+static bool has_json_flag(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--") == 0) break;
+        if (strcmp(argv[i], "--json") == 0) return true;
+    }
+    return false;
 }
 
 static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
@@ -770,6 +782,17 @@ static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
             break;
         } else if (errno == EINTR) {
             continue;
+        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            close(fd);
+            free(resp.data);
+            const char *msg = has_json_flag(argc, argv)
+                ? "{\"error\": {\"code\": \"TIMEOUT\", \"message\": \"command timed out waiting for keeper\"}}\n"
+                : "error: command timed out waiting for keeper\n";
+            if (has_json_flag(argc, argv)) {
+                (void)write_all(STDOUT_FILENO, msg, strlen(msg), NULL);
+            }
+            (void)write_all(STDERR_FILENO, msg, strlen(msg), NULL);
+            return 1;
         } else {
             close(fd);
             free(resp.data);

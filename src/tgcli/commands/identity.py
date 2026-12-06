@@ -75,6 +75,6 @@ async def resolve(tg, ref: str) -> dict:
         return {"peer": peer_to_dict(entity)}
     try:
         entity = await chatref.resolve(tg, ref)
-    except ValueError:
+    except (ValueError, telethon_errors.ChannelPrivateError):
         raise NotFoundError(f"dialog not found: {ref!r}") from None
     return {"peer": peer_to_dict(entity)}
