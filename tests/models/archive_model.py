@@ -191,16 +191,26 @@ def _open(db: bytes) -> sqlite3.Connection:
     return conn
 
 
+def _restore(conn: sqlite3.Connection, db: bytes) -> None:
+    if conn.in_transaction:
+        conn.rollback()
+    conn.deserialize(db)
+
+
+def _stored_ids_from(conn: sqlite3.Connection) -> tuple[int, ...]:
+    rows = conn.execute(
+        "SELECT message_id FROM messages WHERE peer_id = ? ORDER BY message_id",
+        (PEER,),
+    ).fetchall()
+    return tuple(int(row[0]) for row in rows)
+
+
 def stored_ids(db: bytes) -> tuple[int, ...]:
     conn = _open(db)
     try:
-        rows = conn.execute(
-            "SELECT message_id FROM messages WHERE peer_id = ? ORDER BY message_id",
-            (PEER,),
-        ).fetchall()
+        return _stored_ids_from(conn)
     finally:
         conn.close()
-    return tuple(int(row[0]) for row in rows)
 
 
 def summary(conn: sqlite3.Connection) -> tuple:
@@ -229,26 +239,23 @@ def summary(conn: sqlite3.Connection) -> tuple:
     )
 
 
-_LOOP = asyncio.new_event_loop()
-
-
-def _run(world: World, action, fault: tuple[int, str] | None) -> tuple[World, int]:
-    """Run one real operation against the store; return the world after it
-    and how many Telegram operations the run made."""
-    conn = _open(world.db)
+async def _exec(
+    conn: sqlite3.Connection,
+    world: World,
+    action,
+    fault: tuple[int, str] | None,
+) -> tuple[tuple, int]:
+    """Run one real operation on `conn` starting from `world.db`."""
+    _restore(conn, world.db)
     server = Server(world, fault)
     try:
-        _LOOP.run_until_complete(action(server, conn))
+        await action(server, conn)
     except (Killed, RateLimitError, ConnectionError, *FLOOD_ERRORS):
         pass
     finally:
         if conn.in_transaction:
             conn.rollback()
-    try:
-        after = replace(world, db=conn.serialize(), shape=summary(conn))
-        return after, server.operations
-    finally:
-        conn.close()
+    return summary(conn), server.operations
 
 
 def _backfill(limit: int):
@@ -276,54 +283,29 @@ def _sync(budget: int):
     return action
 
 
-def _steps(world: World, bounds: Bounds):
-    """Every operation the world allows next, as (label, next world)."""
-    posted = sum(1 for kind, _ in world.log if kind == "new")
-    edits = sum(1 for kind, _ in world.log if kind == "edit")
-    if posted < bounds.posts:
-        new_id = max(world.server, default=0) + 1
-        yield (
-            f"post {new_id}",
-            replace(
-                world,
-                server=(*world.server, new_id),
-                log=(*world.log, ("new", new_id)),
-            ),
-        )
-    if edits < bounds.edits:
-        for mid in world.server:
-            if mid not in world.edited:
-                yield (
-                    f"edit {mid}",
-                    replace(
-                        world,
-                        log=(*world.log, ("edit", mid)),
-                        edited=(*world.edited, mid),
-                    ),
-                )
-    if world.floor < len(world.log) and bounds.forgets:
-        yield "server forgets its update log", replace(world, floor=len(world.log))
-    for name, action in (
-        (f"backfill --limit {bounds.page}", _backfill(bounds.page)),
-        ("sync", _sync(100)),
-        (f"sync --max-events {bounds.page}", _sync(bounds.page)),
-    ):
-        after, operations = _run(world, action, None)
-        yield name, after
-        for index in range(operations):
-            for kind in bounds.faults:
-                after, _ = _run(world, action, (index, kind))
-                yield f"{name} [{kind} at request {index}]", after
-
-
-def settle(world: World, rounds: int = 40) -> World:
-    """Run clean syncs and backfills until the store stops changing."""
+async def _settle_missing(
+    conn: sqlite3.Connection, world: World, rounds: int = 40
+) -> tuple[int, ...]:
+    """Run clean syncs and backfills on `conn` until the store stops changing."""
+    _restore(conn, world.db)
+    before = world.shape
+    sync_all = _sync(100)
+    backfill_all = _backfill(100)
     for _ in range(rounds):
-        before = world.shape
-        world, _ = _run(world, _sync(100), None)
-        world, _ = _run(world, _backfill(100), None)
-        if world.shape == before:
-            return world
+        for action in (sync_all, backfill_all):
+            server = Server(world, None)
+            try:
+                await action(server, conn)
+            except (Killed, RateLimitError, ConnectionError, *FLOOD_ERRORS):
+                pass
+            finally:
+                if conn.in_transaction:
+                    conn.rollback()
+        after = summary(conn)
+        if after == before:
+            have = set(_stored_ids_from(conn))
+            return tuple(mid for mid in world.server if mid not in have)
+        before = after
     raise AssertionError("the store never settled")
 
 
@@ -334,48 +316,123 @@ class Result:
     missing: tuple[int, ...] = ()
 
 
+async def _explore(bounds: Bounds, max_states: int) -> Result:
+    conn = _open(b"")
+    try:
+        start = World(
+            server=tuple(range(1, bounds.history + 1)),
+            db=conn.serialize(),
+            shape=summary(conn),
+        )
+        with _fast_pacing(bounds):
+            if bounds.synced_first:
+                shape, _ = await _exec(conn, start, _sync(100), None)
+                start = replace(start, db=conn.serialize(), shape=shape)
+
+            def key(world: World) -> tuple:
+                return (world.server, world.log, world.floor, world.shape)
+
+            settled: dict[tuple, tuple[int, ...]] = {}
+            seen = {key(start)}
+            queue: deque[tuple[World, tuple[str, ...]]] = deque([(start, ())])
+            actions = (
+                (f"backfill --limit {bounds.page}", _backfill(bounds.page)),
+                ("sync", _sync(100)),
+                (f"sync --max-events {bounds.page}", _sync(bounds.page)),
+            )
+
+            while queue:
+                world, path = queue.popleft()
+                probe = key(world)
+                lost = settled.get(probe)
+                if lost is None:
+                    lost = await _settle_missing(conn, world)
+                    settled[probe] = lost
+                if lost:
+                    return Result(len(seen), path, lost)
+
+                posted = sum(1 for kind, _ in world.log if kind == "new")
+                edits = sum(1 for kind, _ in world.log if kind == "edit")
+                pure: list[tuple[str, World]] = []
+                if posted < bounds.posts:
+                    new_id = max(world.server, default=0) + 1
+                    pure.append(
+                        (
+                            f"post {new_id}",
+                            replace(
+                                world,
+                                server=(*world.server, new_id),
+                                log=(*world.log, ("new", new_id)),
+                            ),
+                        )
+                    )
+                if edits < bounds.edits:
+                    for mid in world.server:
+                        if mid not in world.edited:
+                            pure.append(
+                                (
+                                    f"edit {mid}",
+                                    replace(
+                                        world,
+                                        log=(*world.log, ("edit", mid)),
+                                        edited=(*world.edited, mid),
+                                    ),
+                                )
+                            )
+                if world.floor < len(world.log) and bounds.forgets:
+                    pure.append(
+                        (
+                            "server forgets its update log",
+                            replace(world, floor=len(world.log)),
+                        )
+                    )
+                for label, following in pure:
+                    next_key = key(following)
+                    if next_key in seen:
+                        continue
+                    seen.add(next_key)
+                    if len(seen) > max_states:
+                        raise AssertionError("state limit exceeded")
+                    queue.append((following, (*path, label)))
+
+                for name, action in actions:
+                    shape, operations = await _exec(conn, world, action, None)
+                    next_key = (world.server, world.log, world.floor, shape)
+                    if next_key not in seen:
+                        seen.add(next_key)
+                        if len(seen) > max_states:
+                            raise AssertionError("state limit exceeded")
+                        queue.append(
+                            (
+                                replace(world, db=conn.serialize(), shape=shape),
+                                (*path, name),
+                            )
+                        )
+                    for index in range(operations):
+                        for kind in bounds.faults:
+                            shape, _ = await _exec(conn, world, action, (index, kind))
+                            next_key = (world.server, world.log, world.floor, shape)
+                            if next_key not in seen:
+                                seen.add(next_key)
+                                if len(seen) > max_states:
+                                    raise AssertionError("state limit exceeded")
+                                queue.append(
+                                    (
+                                        replace(
+                                            world, db=conn.serialize(), shape=shape
+                                        ),
+                                        (*path, f"{name} [{kind} at request {index}]"),
+                                    )
+                                )
+            return Result(len(seen), None)
+    finally:
+        conn.close()
+
+
 def explore(bounds: Bounds | None = None, *, max_states: int = 200_000) -> Result:
     """Walk every reachable state breadth-first; from each one settle the
     store and require that no message of the chat is missing."""
-    bounds = bounds or Bounds()
-    start = World(server=tuple(range(1, bounds.history + 1)))
-    fresh = _open(b"")
-    start = replace(start, db=fresh.serialize(), shape=summary(fresh))
-    fresh.close()
-    if bounds.synced_first:
-        with _fast_pacing(bounds):
-            start, _ = _run(start, _sync(100), None)
-
-    def key(world: World) -> tuple:
-        return (world.server, world.log, world.floor, world.shape)
-
-    settled: dict[tuple, tuple[int, ...]] = {}
-
-    def missing(world: World) -> tuple[int, ...]:
-        probe = key(world)
-        if probe not in settled:
-            final = settle(world)
-            have = set(stored_ids(final.db))
-            settled[probe] = tuple(mid for mid in world.server if mid not in have)
-        return settled[probe]
-
-    seen = {key(start)}
-    queue: deque[tuple[World, tuple[str, ...]]] = deque([(start, ())])
-    with _fast_pacing(bounds):
-        while queue:
-            world, path = queue.popleft()
-            lost = missing(world)
-            if lost:
-                return Result(len(seen), path, lost)
-            for label, following in _steps(world, bounds):
-                probe = key(following)
-                if probe in seen:
-                    continue
-                seen.add(probe)
-                if len(seen) > max_states:
-                    raise AssertionError("state limit exceeded")
-                queue.append((following, (*path, label)))
-    return Result(len(seen), None)
+    return asyncio.run(_explore(bounds or Bounds(), max_states))
 
 
 class _fast_pacing:

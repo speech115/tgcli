@@ -210,9 +210,12 @@ def test_the_listener_exits_for_new_code(env, monkeypatch):
     install(monkeypatch, client)
     running = Running().start()
 
+    started = time.monotonic()
     running.stop(monkeypatch)
+    took = time.monotonic() - started
 
     assert running.code == 0
+    assert took < serve.LISTEN_LEND_SECONDS
     assert client.connected is False
     assert not keep.socket_path("main").exists()
 

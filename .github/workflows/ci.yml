@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -60,7 +63,7 @@ jobs:
 
   test-macos:
     name: test on macOS
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
@@ -70,7 +73,29 @@ jobs:
           enable-cache: false
       - name: Install dependencies
         run: uv sync --frozen
-      - name: Run tests
+      - name: Run OS-dependent tests on push
+        if: github.event_name == 'push'
+        run: >-
+          env TGCLI_READONLY=1 TGCLI_ACCOUNT=gate-isolation
+          uv run pytest -q -n auto --dist worksteal
+          tests/test_atomic.py
+          tests/test_cli_setup.py
+          tests/test_concurrency_models.py
+          tests/test_desktop.py
+          tests/test_install_for_agents.py
+          tests/test_install_link.py
+          tests/test_invocations.py
+          tests/test_keep.py
+          tests/test_keep_process.py
+          tests/test_listen.py
+          tests/test_local_start.py
+          tests/test_login_state.py
+          tests/test_private_files.py
+          tests/test_safety.py
+          tests/test_session.py
+          tests/test_session_file_lock.py
+      - name: Run full test suite on schedule or dispatch
+        if: github.event_name != 'push'
         run: env TGCLI_READONLY=1 TGCLI_ACCOUNT=gate-isolation uv run pytest -q -n auto --dist worksteal --ignore=tests/live
 
   test:

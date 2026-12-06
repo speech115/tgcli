@@ -43,6 +43,31 @@ def assign(ids: list[str], weights: dict[str, float], count: int) -> list[int]:
     return shard
 
 
+def order_for_workers(
+    ids: list[str], weights: dict[str, float], count: int
+) -> list[int]:
+    """Index permutation that balances xdist worksteal's contiguous worker slices."""
+    if count <= 1 or len(ids) <= 1:
+        return list(range(len(ids)))
+    remaining = len(ids)
+    caps: list[int] = []
+    for i in range(count):
+        size = remaining // (count - i)
+        caps.append(size)
+        remaining -= size
+    buckets: list[list[int]] = [[] for _ in range(count)]
+    loads = [0.0] * count
+    order = sorted(range(len(ids)), key=lambda i: (-weights.get(ids[i], SHORT), ids[i]))
+    for i in order:
+        target = min(
+            (k for k in range(count) if len(buckets[k]) < caps[k]),
+            key=lambda k: (loads[k], k),
+        )
+        buckets[target].append(i)
+        loads[target] += weights.get(ids[i], SHORT)
+    return [i for bucket in buckets for i in bucket]
+
+
 def durations(report: str) -> dict[str, float]:
     """Per-test seconds (setup, call and teardown) from `--durations=0`."""
     found: dict[str, float] = {}
