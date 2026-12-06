@@ -560,9 +560,7 @@ async def sync_archive(
     if interrupted is not None:
         _keep_partial_pass(conn, cursor, [*account["pending_catchups"], *activity])
         raise interrupted
-    await _enrich_private_identity(
-        tg, conn, events, known_users=doc.get("users") or {}
-    )
+    await _enrich_private_identity(tg, conn, events, known_users=doc.get("users") or {})
     recovered: list[int] = []
     if new_gaps or initialized:
         recovered = await _dialogs_behind(tg, conn, stored_only=not new_gaps)
