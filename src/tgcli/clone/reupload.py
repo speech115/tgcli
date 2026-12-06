@@ -7,6 +7,7 @@ so the sync path reads as decisions rather than transfer mechanics.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -68,6 +69,11 @@ async def uploaded_thumb(tg, message, document, path: Path):
     if thumb is None:
         return None
     try:
+        if isinstance(thumb, types.PhotoCachedSize) and thumb.bytes:
+            cached_path = path.with_suffix(".jpg")
+            with cached_path.open("wb") as handle:
+                handle.write(thumb.bytes)
+            return await tg.upload_file(str(cached_path))
         downloaded = await tg.download_media(message, file=path, thumb=thumb)
         if downloaded is None:
             return None
@@ -103,27 +109,56 @@ def upload_name(message, path) -> str:
 
 
 async def uploaded_media(tg, message, path, progress=None):
-    input_file = await upload_parts(
-        tg,
-        path,
-        parallel=CLONE_TRANSFER_PARALLEL,
-        file_name=upload_name(message, path),
-        progress=clone_progress.transfer_of(progress, message, "upload"),
-    )
     spoiler = getattr(message.media, "spoiler", None) or None
     if isinstance(message.media, types.MessageMediaPhoto):
+        input_file = await upload_parts(
+            tg,
+            path,
+            parallel=CLONE_TRANSFER_PARALLEL,
+            file_name=upload_name(message, path),
+            progress=clone_progress.transfer_of(progress, message, "upload"),
+        )
         return types.InputMediaUploadedPhoto(file=input_file, spoiler=spoiler)
     document = message.media.document
     attributes: list = list(getattr(document, "attributes", None) or ())
+    thumb_path = Path(path).with_name(f"thumb-{message.id}")
+    if document_thumb(document) is None:
+        input_file = await upload_parts(
+            tg,
+            path,
+            parallel=CLONE_TRANSFER_PARALLEL,
+            file_name=upload_name(message, path),
+            progress=clone_progress.transfer_of(progress, message, "upload"),
+        )
+        thumb = None
+    else:
+        try:
+            async with asyncio.TaskGroup() as group:
+                file_task = group.create_task(
+                    upload_parts(
+                        tg,
+                        path,
+                        parallel=CLONE_TRANSFER_PARALLEL,
+                        file_name=upload_name(message, path),
+                        progress=clone_progress.transfer_of(
+                            progress, message, "upload"
+                        ),
+                    )
+                )
+                thumb_task = group.create_task(
+                    uploaded_thumb(tg, message, document, thumb_path)
+                )
+        except ExceptionGroup as eg:
+            raise eg.exceptions[0] from eg
+        input_file = file_task.result()
+        thumb = thumb_task.result()
     return types.InputMediaUploadedDocument(
         file=input_file,
         mime_type=getattr(document, "mime_type", None) or "application/octet-stream",
         attributes=attributes,
         nosound_video=_plain_video(attributes) or None,
         spoiler=spoiler,
-        thumb=await uploaded_thumb(
-            tg, message, document, Path(path).with_name(f"thumb-{message.id}")
-        ),
+        thumb=thumb,
     )
 
 
