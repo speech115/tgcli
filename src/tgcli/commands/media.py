@@ -30,6 +30,7 @@ from tgcli.transfer import (
     download_resumable_windowed,
     keep_proven_bytes,
     media_identity,
+    photo_best_byte_size,
 )
 
 PRIVATE_LINK = re.compile(r"(?:https?://)?t\.me/c/(\d+)/(\d+)/?$")
@@ -294,15 +295,20 @@ def _message_filename(message, message_id: int) -> str:
 
 
 def _message_size(message) -> int | None:
+    media = getattr(message, "media", None)
+    photo = getattr(media, "photo", None)
+    if isinstance(photo, types.Photo):
+        best = photo_best_byte_size(photo)
+        if best is not None:
+            return best
     file = getattr(message, "file", None)
     return getattr(file, "size", None)
 
 
 def _photo_size(photo) -> int | None:
-    """Byte count of the largest photo size, mirroring Telethon's own
-    computation (utils `_get_file_info`): progressive sizes report the max
-    of their steps, cached/stripped sizes are inline and have no countable
-    size."""
+    """Byte count of the photo size chosen for download."""
+    if isinstance(photo, types.Photo):
+        return photo_best_byte_size(photo)
     sizes = getattr(photo, "sizes", None)
     if not sizes:
         return None
@@ -547,6 +553,7 @@ async def _download_target(
 
     _publish(part_path, destination)
     state_path.unlink(missing_ok=True)
+    state_path.with_suffix(".lock").unlink(missing_ok=True)
     data = {
         "source": _source_label(source),
         "path": str(destination),

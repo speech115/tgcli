@@ -65,7 +65,7 @@ pass `--live` to force Telegram. Every flag of a command is in
 | Search everywhere | `tg --json search --all "query"` |
 | Chat details | `tg --json info CHAT [--full]` |
 | Resolve a peer | `tg --json resolve @user` or `+PHONE` |
-| Media list / download | `tg --json media manifest CHAT --type photo` · `tg --json media download LINK_OR_CHAT [--message-ids 1,2] [--type video] [--output DIR]` (also story links) |
+| Media list / download | `tg --json media manifest CHAT --type photo` · `tg --json media download LINK_OR_CHAT [ID] [--album] [--message-ids 1,2] [--type video] [--output DIR]` (also story links) |
 | Send | `tg --json send CHAT "TEXT" [--reply-to ID] [--topic ID] [--silent] [--file PATH --caption TEXT] [--format html]` |
 | Edit / delete | `tg --json edit CHAT ID "TEXT" [--format html]` · `tg --json delete CHAT ID` |
 | Forward (a file, any message) | `tg --json forward FROM_CHAT ID TO_CHAT [--copy] [--silent]`; `--copy` drops the "Forwarded from" header |

@@ -277,6 +277,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("h264", "h265", "hevc", "av1"),
         help="story video: pick this encoding from document/alt_documents",
     )
+    p_download.add_argument(
+        "--album",
+        action="store_true",
+        help="download every media message in the target message's album",
+    )
     p_manifest = media_sub.add_parser(
         "manifest",
         help="List media in a chat without downloading",
