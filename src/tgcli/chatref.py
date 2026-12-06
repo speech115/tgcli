@@ -49,6 +49,9 @@ def marked_peer_id(entity) -> int | None:
 
 async def _input_peer_id(tg, peer) -> int | None:
     if isinstance(peer, types.InputPeerSelf):
+        self_id = getattr(getattr(tg, "_mb_entity_cache", None), "self_id", None)
+        if self_id is not None:
+            return int(self_id)
         me = await tg.get_me()
         return None if me is None else marked_peer_id(me)
     return marked_peer_id(peer)

@@ -178,6 +178,8 @@ def _holding(
             loop.run(held.__aexit__(None, None, None))
     event_loop.call_soon_threadsafe(event_loop.stop)
     thread.join(timeout=5)
+    if not event_loop.is_running():
+        event_loop.close()
 
 
 class _RWGate:
@@ -384,13 +386,15 @@ def keep(
             shutdown_event is None
             and threading.current_thread() is threading.main_thread()
         ):
-            signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0))
+            shutdown_event = threading.Event()
+            stop_sig = shutdown_event
+            signal.signal(signal.SIGTERM, lambda signum, frame: stop_sig.set())
+        keep_mod.release_path(name).unlink(missing_ok=True)
         with (
             _holding(account, role, updates=listener is not None) as tg,
             _listen_marker(name, listener is not None),
         ):
             path.unlink(missing_ok=True)
-            keep_mod.release_path(name).unlink(missing_ok=True)
             if listener is not None:
                 listener.attach(tg, parser)
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -467,6 +471,18 @@ def _keep_loop(
     executor = ThreadPoolExecutor(
         max_workers=KEEP_MAX_WORKERS, thread_name_prefix="tg-keep-req"
     )
+    tick_thread: threading.Thread | None = None
+
+    def run_tick() -> None:
+        nonlocal wall, mono
+        if listener is None:
+            return
+        try:
+            listener.tick()
+        finally:
+            with state_lock:
+                wall, mono = time.time(), time.monotonic()
+
     try:
         with output.thread_local_streams():
             while not stop_event.is_set() and (
@@ -484,12 +500,16 @@ def _keep_loop(
                         break
                     with state_lock:
                         wall, mono = time.time(), time.monotonic()
-                    if listener.due(time.monotonic()) or listener.clone_due(
-                        time.monotonic()
+                    if (tick_thread is None or not tick_thread.is_alive()) and (
+                        listener.due(time.monotonic())
+                        or listener.clone_due(time.monotonic())
                     ):
-                        listener.tick()
-                        with state_lock:
-                            wall, mono = time.time(), time.monotonic()
+                        tick_thread = threading.Thread(
+                            target=run_tick,
+                            name=f"tg-tick-{name}",
+                            daemon=True,
+                        )
+                        tick_thread.start()
                 timeout = min(
                     max(left, 0.05) if not busy else RELEASE_POLL_SECONDS,
                     RELEASE_POLL_SECONDS,
@@ -525,6 +545,8 @@ def _keep_loop(
                 executor.submit(serve_conn, conn)
     finally:
         executor.shutdown(wait=True)
+        if tick_thread is not None and tick_thread.is_alive():
+            tick_thread.join(timeout=5.0)
         with contextlib.suppress(OSError):
             os.close(wake_r)
         with contextlib.suppress(OSError):
@@ -944,6 +966,10 @@ def listen(
             "listen: TGCLI_READONLY blocks archive sync, a local write; "
             "use TGCLI_NO_SEND=1 to keep Telegram writes off"
         )
+    if shutdown_event is None and threading.current_thread() is threading.main_thread():
+        shutdown_event = threading.Event()
+        stop_sig = shutdown_event
+        signal.signal(signal.SIGTERM, lambda signum, frame: stop_sig.set())
     mark = keep_mod.fingerprint()
     lock = session.session_path(account, role).with_suffix(".lock")
     while keep_mod.fingerprint() == mark and (
@@ -1047,6 +1073,8 @@ def daemon(
         finally:
             event_loop.call_soon_threadsafe(event_loop.stop)
             loop_thread.join(timeout=5)
+            if not event_loop.is_running():
+                event_loop.close()
     return 0
 
 
