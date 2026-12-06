@@ -34,7 +34,8 @@ from tgcli.output import note
 from tgcli.tg_errors import FLOOD_ERRORS, RUN_ABORTING_ERRORS
 from tgcli.transfer import DownloadBusyError
 
-CATCHUP_LIMIT = 50
+CATCHUP_LIMIT = 100
+_COMMIT_BATCH = 100
 
 
 def _in_archive_scope(conn: sqlite3.Connection, peer_id: int, kind: str | None) -> bool:
@@ -70,25 +71,25 @@ def apply_events(
         "channel_activity": 0,
     }
     activity_peers: list[int] = []
-    for event in events:
-        etype = event.get("type")
-        if etype in ("message_new", "message_edit"):
-            peer = event.get("peer")
-            message = event.get("message") or {}
-            if (
-                peer is None
-                or not isinstance(message, dict)
-                or message.get("id") is None
-            ):
-                continue
-            peer_id = int(peer)
-            kind = "user" if peer_id > 0 else None
-            if not _in_archive_scope(conn, peer_id, kind):
-                applied["skipped_out_of_scope"] += 1
-                applied["events"] += 1
-                continue
-            moves_range = etype == "message_new" and peer_id not in behind
-            with conn:
+    with conn:
+        for event in events:
+            etype = event.get("type")
+            if etype in ("message_new", "message_edit"):
+                peer = event.get("peer")
+                message = event.get("message") or {}
+                if (
+                    peer is None
+                    or not isinstance(message, dict)
+                    or message.get("id") is None
+                ):
+                    continue
+                peer_id = int(peer)
+                kind = "user" if peer_id > 0 else None
+                if not _in_archive_scope(conn, peer_id, kind):
+                    applied["skipped_out_of_scope"] += 1
+                    applied["events"] += 1
+                    continue
+                moves_range = etype == "message_new" and peer_id not in behind
                 action = store_mod.upsert_message(conn, peer_id, message)
                 state = store_mod.get_sync_state(conn, peer_id)
                 store_mod.upsert_sync_state(
@@ -104,44 +105,43 @@ def apply_events(
                     username=(state or {}).get("username"),
                     chat_ref=(state or {}).get("chat_ref") or str(peer_id),
                 )
-            applied["events"] += 1
-            if action == "inserted":
-                applied["inserted"] += 1
-            elif action == "updated":
-                applied["updated"] += 1
-                applied["edits"] += 1
-            elif etype == "message_edit":
-                applied["edits"] += 1
-            continue
-        if etype == "message_delete":
-            peer = event.get("peer")
-            ids = [int(mid) for mid in (event.get("ids") or [])]
-            targets: list[tuple[int, int]]
-            if peer is None:
-                targets = store_mod.find_message_peers(conn, ids)
-            else:
-                peer_id = int(peer)
-                if not _in_archive_scope(conn, peer_id, None):
-                    applied["skipped_out_of_scope"] += 1
-                    applied["events"] += 1
-                    continue
-                targets = [(peer_id, mid) for mid in ids]
-            with conn:
+                applied["events"] += 1
+                if action == "inserted":
+                    applied["inserted"] += 1
+                elif action == "updated":
+                    applied["updated"] += 1
+                    applied["edits"] += 1
+                elif etype == "message_edit":
+                    applied["edits"] += 1
+                continue
+            if etype == "message_delete":
+                peer = event.get("peer")
+                ids = [int(mid) for mid in (event.get("ids") or [])]
+                targets: list[tuple[int, int]]
+                if peer is None:
+                    targets = store_mod.find_message_peers(conn, ids)
+                else:
+                    peer_id = int(peer)
+                    if not _in_archive_scope(conn, peer_id, None):
+                        applied["skipped_out_of_scope"] += 1
+                        applied["events"] += 1
+                        continue
+                    targets = [(peer_id, mid) for mid in ids]
                 for peer_id, mid in targets:
                     if store_mod.insert_tombstone(conn, peer_id, mid):
                         applied["tombstones"] += 1
+                applied["events"] += 1
+                continue
+            if etype == "channel_activity":
+                peer = event.get("peer")
+                if peer is not None and store_mod.in_explicit_scope(conn, int(peer)):
+                    activity_peers.append(int(peer))
+                    applied["channel_activity"] += 1
+                else:
+                    applied["skipped_out_of_scope"] += 1
+                applied["events"] += 1
+                continue
             applied["events"] += 1
-            continue
-        if etype == "channel_activity":
-            peer = event.get("peer")
-            if peer is not None and store_mod.in_explicit_scope(conn, int(peer)):
-                activity_peers.append(int(peer))
-                applied["channel_activity"] += 1
-            else:
-                applied["skipped_out_of_scope"] += 1
-            applied["events"] += 1
-            continue
-        applied["events"] += 1
     applied["activity_peers"] = activity_peers
     return applied
 
@@ -167,8 +167,21 @@ async def _catch_up_peer(
         return {"peer_id": peer_id, "stored": 0, "error": "channelUnavailable"}
     stored = 0
     ids: list[int] = []
+    batch: list[dict[str, Any]] = []
     limit = min(CATCHUP_LIMIT, message_budget)
     forward = min_id > 0
+
+    def _flush() -> None:
+        nonlocal stored
+        if not batch:
+            return
+        with conn:
+            for item in batch:
+                store_mod.upsert_message(conn, peer_id, item)
+                stored += 1
+                ids.append(int(item["id"]))
+        batch.clear()
+
     try:
         async for message in tg.iter_messages(
             entity,
@@ -177,12 +190,12 @@ async def _catch_up_peer(
             reverse=forward,
             wait_time=pace.PAGE_WAIT_S,
         ):
-            payload = message_to_dict(message, entity)
-            with conn:
-                store_mod.upsert_message(conn, peer_id, payload)
-            stored += 1
-            ids.append(int(payload["id"]))
+            batch.append(message_to_dict(message, entity))
+            if len(batch) >= _COMMIT_BATCH:
+                _flush()
+        _flush()
     except FLOOD_ERRORS as exc:
+        _flush()
         seconds = int(exc.seconds)
         with conn:
             store_mod.upsert_sync_state(
@@ -199,6 +212,7 @@ async def _catch_up_peer(
             retry_after=seconds,
         ) from exc
     except changes_engine.CHANNEL_LOST_ERRORS:
+        _flush()
         with conn:
             store_mod.upsert_sync_state(
                 conn,
@@ -253,22 +267,45 @@ def _media_candidates(
     if len(pending) >= limit:
         return pending
 
-    missing_paths = conn.execute(
-        base
-        + "AND t.media_path IS NOT NULL AND t.media_path <> '' "
-        + "AND t.media_status IN ('pending', 'retryable', 'done') "
-        + "AND t.media_attempts < ? "
-        + order,
+    path_rows = conn.execute(
+        "SELECT peer_id, message_id, media_path "
+        "FROM transcripts "
+        "WHERE media_kind IN ('voice', 'video_note') "
+        "AND media_path IS NOT NULL AND media_path <> '' "
+        "AND media_status IN ('pending', 'retryable', 'done') "
+        "AND media_attempts < ?",
         (media_mod.MAX_MEDIA_ATTEMPTS,),
     ).fetchall()
-    for row in missing_paths:
+    vanished: list[tuple[int, int]] = []
+    for row in path_rows:
         relative = Path(str(row["media_path"]))
         if not relative.is_absolute() and ".." not in relative.parts:
             if (account_dir / relative).is_file():
                 continue
-        pending.append(row)
-        if len(pending) >= limit:
-            break
+        vanished.append((int(row["peer_id"]), int(row["message_id"])))
+    if not vanished:
+        return pending
+    needed = limit - len(pending)
+    missing_rows: list[sqlite3.Row] = []
+    for offset in range(0, len(vanished), 200):
+        chunk = vanished[offset : offset + 200]
+        clauses = " OR ".join("(t.peer_id = ? AND t.message_id = ?)" for _ in chunk)
+        params = [value for pair in chunk for value in pair]
+        missing_rows.extend(
+            conn.execute(
+                base + f"AND ({clauses}) " + order,
+                params,
+            ).fetchall()
+        )
+    missing_rows.sort(
+        key=lambda row: (
+            json.loads(row["payload"]).get("date") or "",
+            int(row["peer_id"]),
+            int(row["message_id"]),
+        ),
+        reverse=True,
+    )
+    pending.extend(missing_rows[:needed])
     return pending
 
 

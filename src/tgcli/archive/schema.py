@@ -112,6 +112,33 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 """
 
+_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_messages_message_id ON messages(message_id)",
+    "CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date)",
+    "CREATE INDEX IF NOT EXISTS idx_transcripts_media_queue "
+    "ON transcripts(media_status, media_kind)",
+    "CREATE INDEX IF NOT EXISTS idx_transcripts_status "
+    "ON transcripts(status, attempts)",
+)
+
+
+def _ensure_indexes(conn: sqlite3.Connection) -> None:
+    existing = {
+        row[0]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
+    }
+    wanted = {
+        "idx_messages_message_id",
+        "idx_messages_date",
+        "idx_transcripts_media_queue",
+        "idx_transcripts_status",
+    }
+    if wanted <= existing:
+        return
+    with conn:
+        for statement in _INDEX_SQL:
+            conn.execute(statement)
+
 
 def fold_yo(text: str) -> str:
     """Map Cyrillic yo→ye for FTS indexing/queries.
@@ -150,6 +177,8 @@ def connect(path: Path, *, verify: bool = True) -> sqlite3.Connection:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if created or version == 0:
             conn.executescript(_SCHEMA_SQL)
+            for statement in _INDEX_SQL:
+                conn.execute(statement)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.commit()
         elif version != SCHEMA_VERSION:
@@ -160,6 +189,9 @@ def connect(path: Path, *, verify: bool = True) -> sqlite3.Connection:
                 "that needs a tgcli release from before November 2026 to "
                 "upgrade it first"
             )
+        else:
+            with contextlib.suppress(sqlite3.OperationalError):
+                _ensure_indexes(conn)
         if verify:
             _require_integrity(conn, path)
     except PolicyError:

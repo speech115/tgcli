@@ -131,7 +131,24 @@ async def backfill_one(
     inserted = 0
     updated = 0
     ids: list[int] = []
+    batch: list[dict[str, Any]] = []
     more = False
+
+    def _flush() -> None:
+        nonlocal stored, inserted, updated
+        if not batch or peer is None:
+            return
+        with conn:
+            for item in batch:
+                action = store_mod.upsert_message(conn, peer, item)
+                stored += 1
+                if action == "inserted":
+                    inserted += 1
+                elif action == "updated":
+                    updated += 1
+                ids.append(int(item["id"]))
+        batch.clear()
+
     try:
         if entity is None:
             entity = await resolve_entity(tg, chat)
@@ -148,17 +165,13 @@ async def backfill_one(
         async for message in tg.iter_messages(
             entity, limit=limit, offset_id=offset_id, wait_time=pace.PAGE_WAIT_S
         ):
-            payload = message_to_dict(message, entity)
-            with conn:
-                action = store_mod.upsert_message(conn, peer, payload)
-            stored += 1
-            if action == "inserted":
-                inserted += 1
-            elif action == "updated":
-                updated += 1
-            ids.append(int(payload["id"]))
+            batch.append(message_to_dict(message, entity))
+            if len(batch) >= 100:
+                _flush()
+        _flush()
         more = stored >= limit and limit > 0
     except FLOOD_ERRORS as exc:
+        _flush()
         seconds = int(exc.seconds)
         _checkpoint_flood(conn, peer, ids, state, seconds)
         raise RateLimitError(
@@ -166,6 +179,7 @@ async def backfill_one(
             retry_after=seconds,
         ) from exc
     except Exception as exc:
+        _flush()
         if peer is not None:
             with conn:
                 store_mod.upsert_sync_state(

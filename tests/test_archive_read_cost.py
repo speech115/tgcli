@@ -107,3 +107,59 @@ def test_a_damaged_store_is_refused_by_a_read(config_env, monkeypatch, capsys, a
     error = json.loads(capsys.readouterr().out)["error"]
     assert error["code"] == "BLOCKED"
     assert "corrupted" in error["message"]
+
+
+def test_archive_sync_and_transcribe_skip_full_integrity_scan(
+    config_env, monkeypatch, capsys, full_scans
+):
+    from datetime import UTC, datetime
+
+    from telethon.tl import functions, types
+
+    from tests.conftest import FakeClient
+
+    seed_search_corpus(monkeypatch)
+    full_scans.clear()
+
+    class SyncNoopClient(FakeClient):
+        async def __call__(self, request):
+            if isinstance(request, functions.updates.GetStateRequest):
+                return types.updates.State(
+                    pts=1,
+                    qts=0,
+                    date=datetime(2026, 1, 1, tzinfo=UTC),
+                    seq=0,
+                    unread_count=0,
+                )
+            if isinstance(request, functions.updates.GetDifferenceRequest):
+                return types.updates.DifferenceEmpty(
+                    date=datetime(2026, 1, 1, tzinfo=UTC), seq=0
+                )
+            return await super().__call__(request)
+
+    client = SyncNoopClient(me=archive_client()._me)
+    make_session_fake(monkeypatch, client)
+
+    assert main(["--json", "archive", "sync"]) == 0
+    assert main(["--json", "archive", "transcribe"]) == 0
+    assert full_scans == []
+
+
+def test_archive_connect_creates_secondary_indexes(tmp_path):
+    path = tmp_path / "archive.db"
+    conn = schema.connect(path)
+    try:
+        indexes = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            )
+        }
+    finally:
+        conn.close()
+    assert {
+        "idx_messages_message_id",
+        "idx_messages_date",
+        "idx_transcripts_media_queue",
+        "idx_transcripts_status",
+    } <= indexes
