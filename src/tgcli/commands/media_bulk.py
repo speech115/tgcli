@@ -19,6 +19,7 @@ from tgcli.tg_errors import FLOOD_ERRORS
 
 BULK_DOWNLOAD_CAP = 100
 BULK_MEDIA_CONCURRENCY = 3
+ALBUM_NEIGHBOR_WINDOW = 10
 
 
 def parse_message_ids(raw: str) -> list[int]:
@@ -52,13 +53,19 @@ async def download_media_bulk(
     limit: int | None = None,
     output: str | None = None,
     progress=None,
+    resolved_entity=None,
+    preloaded_messages: list | None = None,
+    private_channel_id: int | None = None,
 ) -> dict:
     """Download many media messages. Raises PartialFailure if any fail."""
 
-    try:
-        entity = await chatref.resolve(tg, chat)
-    except ValueError:
-        raise NotFoundError(f"dialog not found: {chat!r}") from None
+    if resolved_entity is not None:
+        entity = resolved_entity
+    else:
+        try:
+            entity = await chatref.resolve(tg, chat)
+        except ValueError:
+            raise NotFoundError(f"dialog not found: {chat!r}") from None
 
     effective_limit = BULK_DOWNLOAD_CAP if limit is None else limit
     if effective_limit < 1:
@@ -182,6 +189,8 @@ async def download_media_bulk(
         message_ids=message_ids,
         kind=kind,
         since=since,
+        preloaded_messages=preloaded_messages,
+        private_channel_id=private_channel_id,
     ):
         if len(items) + len(wave) >= effective_limit:
             if await _flush_wave(wave) or len(items) >= effective_limit:
@@ -243,6 +252,69 @@ async def download_media_bulk(
     return data
 
 
+async def download_media_album(
+    tg,
+    source: media.MediaSource,
+    account_alias: str,
+    *,
+    output: str | None = None,
+    progress=None,
+) -> dict:
+    """Download every media message belonging to ``source``'s Telegram album."""
+    if source.message_id is None:
+        raise NotFoundError(f"invalid media source: {media._source_label(source)}")
+    try:
+        if source.private_channel_id is not None:
+            entity = await media._resolve_private_entity(
+                tg, source.private_channel_id, account_alias
+            )
+        else:
+            assert source.chat is not None
+            entity = await chatref.resolve(tg, source.chat)
+    except ValueError:
+        raise NotFoundError(f"dialog not found: {source.chat!r}") from None
+
+    anchor = await tg.get_messages(entity, ids=source.message_id)
+    if anchor is None:
+        raise NotFoundError(f"downloadable media not found: {source.message_id}")
+    grouped_id = getattr(anchor, "grouped_id", None)
+    if grouped_id is not None:
+        lo = max(1, source.message_id - ALBUM_NEIGHBOR_WINDOW)
+        hi = source.message_id + ALBUM_NEIGHBOR_WINDOW
+        neighbors = await tg.get_messages(entity, ids=list(range(lo, hi + 1)))
+        album_messages = sorted(
+            (
+                item
+                for item in (neighbors or ())
+                if item is not None
+                and getattr(item, "grouped_id", None) == grouped_id
+                and getattr(item, "media", None)
+            ),
+            key=lambda item: item.id,
+        )
+    else:
+        album_messages = [anchor] if getattr(anchor, "media", None) else []
+    if not album_messages:
+        raise NotFoundError(f"downloadable media not found: {source.message_id}")
+
+    chat_label = (
+        f"-100{source.private_channel_id}"
+        if source.private_channel_id is not None
+        else (source.chat or str(entity.id))
+    )
+    return await download_media_bulk(
+        tg,
+        chat_label,
+        account_alias,
+        message_ids=[item.id for item in album_messages],
+        output=output,
+        progress=progress,
+        resolved_entity=entity,
+        preloaded_messages=album_messages,
+        private_channel_id=source.private_channel_id,
+    )
+
+
 async def _iter_bulk_candidates(
     tg,
     entity,
@@ -252,6 +324,8 @@ async def _iter_bulk_candidates(
     message_ids: list[int] | None,
     kind: str | None,
     since,
+    preloaded_messages: list | None = None,
+    private_channel_id: int | None = None,
 ):
     """Yield ``(source, target, resolve_error)`` rows for bulk download.
 
@@ -259,7 +333,11 @@ async def _iter_bulk_candidates(
     the caller can record an additive ``failed`` row and continue the batch.
     """
     if message_ids is not None:
-        fetched = await tg.get_messages(entity, ids=list(message_ids))
+        fetched = (
+            preloaded_messages
+            if preloaded_messages is not None
+            else await tg.get_messages(entity, ids=list(message_ids))
+        )
         by_id = {
             msg.id: msg
             for msg in (fetched or ())
@@ -267,7 +345,9 @@ async def _iter_bulk_candidates(
         }
         for message_id in message_ids:
             source = media.MediaSource(
-                chat=chat, message_id=message_id, private_channel_id=None
+                chat=None if private_channel_id is not None else chat,
+                message_id=message_id,
+                private_channel_id=private_channel_id,
             )
             message = by_id.get(message_id)
             if message is None:

@@ -37,14 +37,50 @@ MULTI_CONN_THRESHOLD = 10 * 1024 * 1024
 MULTI_CONN_MAX_SENDERS = 4
 
 
+def _photo_size_rank(size: object) -> tuple[int, int]:
+    """Rank downloadable photo sizes by pixel area first, then byte count."""
+    if isinstance(
+        size,
+        (types.PhotoCachedSize, types.PhotoStrippedSize, types.PhotoPathSize),
+    ):
+        return (-1, -1)
+    byte_count = utils._photo_size_byte_count(size) or 0
+    if byte_count <= 0:
+        return (-1, -1)
+    width = getattr(size, "w", 0) or 0
+    height = getattr(size, "h", 0) or 0
+    return (int(width) * int(height), int(byte_count))
+
+
+def best_photo_size(photo: object) -> Any | None:
+    """Return the highest-resolution downloadable size from a ``types.Photo``."""
+    sizes = getattr(photo, "sizes", None)
+    if not sizes:
+        return None
+    best = max(sizes, key=_photo_size_rank)
+    if _photo_size_rank(best)[1] <= 0:
+        return None
+    return best
+
+
+def photo_best_byte_size(photo: object) -> int | None:
+    """Byte count of the photo size chosen by ``best_photo_size``."""
+    best = best_photo_size(photo)
+    if best is None:
+        return None
+    count = utils._photo_size_byte_count(best)
+    return int(count) if isinstance(count, int) and count > 0 else None
+
+
 def _photo_with_largest_size_last(media):
-    """Return media whose Photo.sizes ends with the true largest size.
+    """Return media whose Photo.sizes ends with the highest-resolution size.
 
     Telethon's ``utils._get_file_info`` (used by ``iter_download``) takes
-    ``sizes[-1]`` as-is. ``media_byte_size`` / ``File.size`` already pick the
-    max by ``_photo_size_byte_count``. Reorder a shallow Photo copy so the two
-    agree, without hand-building an ``InputPhotoFileLocation`` (which would
-    drop ``dc_id`` unless threaded separately). Documents are returned as-is.
+    ``sizes[-1]`` as-is, whereas ``File.size`` picks by byte count (which can
+    prefer a lower-resolution baseline JPEG over a higher-resolution
+    progressive JPEG). Reorder a shallow Photo copy so ``iter_download``,
+    ``media_byte_size``, and ``media._message_size`` all agree on the highest
+    resolution without dropping ``dc_id``. Documents are returned as-is.
     """
     photo = None
     if isinstance(media, types.MessageMediaPhoto):
@@ -53,11 +89,8 @@ def _photo_with_largest_size_last(media):
         photo = media
     if not isinstance(photo, types.Photo) or len(photo.sizes) <= 1:
         return media
-    largest = max(
-        photo.sizes,
-        key=lambda size: utils._photo_size_byte_count(size) or 0,
-    )
-    if photo.sizes[-1] is largest:
+    largest = best_photo_size(photo)
+    if largest is None or photo.sizes[-1] is largest:
         return media
     reordered = [size for size in photo.sizes if size is not largest]
     reordered.append(largest)
@@ -119,19 +152,38 @@ def checkpoint_lock(state_path: Path, label: str) -> Generator[None]:
     `download_resumable` appends to the shared `.part` file, so two runs
     resuming one source would interleave their chunks, record an offset past
     the media size, and wedge every later run at that offset. Never waits:
-    the other run may be a long transfer. The `.lock` file holds no state.
+    the other run may be a long transfer. Verifies `(st_dev, st_ino)` after
+    locking so unlinking the lock file upon completion cannot let two callers
+    lock different inodes for the same checkpoint.
     """
     ensure_parent_dir(state_path)
     lock = state_path.with_suffix(".lock")
-    with os.fdopen(os.open(lock, os.O_WRONLY | os.O_CREAT, 0o600), "w") as handle:
+    while True:
+        handle = os.fdopen(os.open(lock, os.O_WRONLY | os.O_CREAT, 0o600), "w")
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            handle.close()
             raise DownloadBusyError(
                 f"media download of {label} is already running in another "
                 "tg process; retry when it finishes"
             ) from None
+        try:
+            fd_stat = os.fstat(handle.fileno())
+            path_stat = os.stat(lock)
+            same = (fd_stat.st_dev, fd_stat.st_ino) == (
+                path_stat.st_dev,
+                path_stat.st_ino,
+            )
+        except FileNotFoundError:
+            same = False
+        if same:
+            break
+        handle.close()
+    try:
         yield
+    finally:
+        handle.close()
 
 
 def keep_proven_bytes(part: Path, offset: object) -> int | None:
@@ -180,6 +232,7 @@ async def download_resumable(
     handle is refreshed up to ``MAX_FILE_REF_REFRESHES`` times and the loop
     resumes from ``current``.
     """
+    media = _photo_with_largest_size_last(media)
     ensure_parent_dir(part)
     flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if offset else os.O_TRUNC)
     descriptor = os.open(part, flags, 0o600)
@@ -214,7 +267,7 @@ async def download_resumable(
                     if refresh_media is None or refreshes >= MAX_FILE_REF_REFRESHES:
                         raise
                     refreshes += 1
-                    media = await refresh_media()
+                    media = _photo_with_largest_size_last(await refresh_media())
         except BaseException:
             with contextlib.suppress(Exception):
                 _record(handle, checkpoint, current)
@@ -461,6 +514,7 @@ async def download_resumable_windowed(
             should_stop=should_stop,
             refresh_media=refresh_media,
         )
+    media = _photo_with_largest_size_last(media)
     media = _photo_with_largest_size_last(media)
     ensure_parent_dir(part)
     descriptor = os.open(part, os.O_WRONLY | os.O_CREAT, 0o600)
@@ -830,12 +884,17 @@ def media_identity(media) -> int | None:
 
 
 def media_byte_size(message) -> int | None:
-    """Best-effort media size for choosing striped download."""
+    """Best-effort media size matching the PhotoSize chosen for download."""
+    media = getattr(message, "media", None)
+    photo = getattr(media, "photo", None)
+    if isinstance(photo, types.Photo):
+        best = photo_best_byte_size(photo)
+        if best is not None:
+            return best
     file = getattr(message, "file", None)
     size = getattr(file, "size", None)
     if isinstance(size, int) and size > 0:
         return size
-    media = getattr(message, "media", None)
     document = getattr(media, "document", None)
     size = getattr(document, "size", None)
     if isinstance(size, int) and size > 0:

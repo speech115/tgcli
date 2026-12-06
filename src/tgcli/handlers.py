@@ -278,12 +278,15 @@ async def media_download(tg, args, account) -> dict:
     from tgcli.commands import media as media_cmd, media_bulk
 
     message_ids_raw = getattr(args, "message_ids", None)
+    album = bool(getattr(args, "album", False))
     bulk = bool(
         message_ids_raw
         or getattr(args, "media_type", None)
         or getattr(args, "since", None)
         or getattr(args, "download_limit", None) is not None
     )
+    if album and bulk:
+        raise PolicyError("do not combine --album with bulk media flags")
     if bulk and args.message_id is not None:
         raise PolicyError("do not pass a single message_id with bulk media flags")
     if getattr(args, "codec", None) is not None and not media_cmd.is_story_link(
@@ -295,8 +298,17 @@ async def media_download(tg, args, account) -> dict:
         output.note(f"downloaded {current}/{total if total is not None else '?'} bytes")
 
     story = media_cmd.is_story_link(args.source)
-    if story and bulk:
+    if story and (bulk or album):
         raise PolicyError("story links support single download only")
+    if album:
+        source = media_cmd.parse_source(args.source, args.message_id)
+        return await media_bulk.download_media_album(
+            tg,
+            source,
+            account.alias,
+            output=args.output,
+            progress=progress,
+        )
     if bulk:
         ids = media_bulk.parse_message_ids(message_ids_raw) if message_ids_raw else None
         return await media_bulk.download_media_bulk(
