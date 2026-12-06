@@ -59,6 +59,46 @@ def _enable_session_wal(session: Any) -> None:
                 restrict_file(sidecar)
 
 
+_FORWARD_CIDS = frozenset({functions.messages.ForwardMessagesRequest.CONSTRUCTOR_ID})
+_SEND_CIDS = frozenset(
+    {
+        functions.messages.SendMessageRequest.CONSTRUCTOR_ID,
+        functions.messages.SendMediaRequest.CONSTRUCTOR_ID,
+        functions.messages.SendMultiMediaRequest.CONSTRUCTOR_ID,
+        functions.messages.EditMessageRequest.CONSTRUCTOR_ID,
+    }
+)
+_MEDIA_CIDS = frozenset(
+    {
+        functions.upload.GetFileRequest.CONSTRUCTOR_ID,
+        functions.upload.SaveFilePartRequest.CONSTRUCTOR_ID,
+        functions.upload.SaveBigFilePartRequest.CONSTRUCTOR_ID,
+        functions.messages.UploadMediaRequest.CONSTRUCTOR_ID,
+    }
+)
+_READ_CIDS = frozenset(
+    {
+        functions.messages.GetHistoryRequest.CONSTRUCTOR_ID,
+        functions.channels.GetParticipantsRequest.CONSTRUCTOR_ID,
+        functions.messages.GetDiscussionMessageRequest.CONSTRUCTOR_ID,
+        functions.messages.GetPeerDialogsRequest.CONSTRUCTOR_ID,
+    }
+)
+
+
+def _bucket_for_cids(cids: list[int]) -> str | None:
+    for cid in cids:
+        if cid in _FORWARD_CIDS:
+            return "forward"
+        if cid in _SEND_CIDS:
+            return "send"
+        if cid in _MEDIA_CIDS:
+            return "media"
+        if cid in _READ_CIDS:
+            return "read"
+    return None
+
+
 class Client(TelegramClient):
     _cached_me: types.User | None = None
     _cooldown_path: Path | None = None
@@ -74,6 +114,7 @@ class Client(TelegramClient):
 
     async def _call(self, sender, request, ordered=False, flood_sleep_threshold=None):
         cids = cooldown.request_constructor_ids(request)
+        bucket = _bucket_for_cids(cids)
         if self._cooldown_path is not None:
             for cid in cids:
                 left = cooldown.remaining(self._cooldown_path, cid)
@@ -94,13 +135,13 @@ class Client(TelegramClient):
                     flood_sleep_threshold=flood_sleep_threshold,
                 )
             except FLOOD_ERRORS as flood:
-                pace.record_flood(max(int(flood.seconds), 1))
+                pace.record_flood(max(int(flood.seconds), 1), bucket=bucket)
                 self._record_long_flood(cids, flood)
                 raise
             for cid in tracked:
                 after = self._flood_waited_requests.get(cid)
                 if after is not None and after != before[cid]:
-                    pace.record_flood(max(round(after - started), 1))
+                    pace.record_flood(max(round(after - started), 1), bucket=bucket)
                     break
             return result
         threshold = (
@@ -118,7 +159,7 @@ class Client(TelegramClient):
                 )
             except FLOOD_ERRORS as flood:
                 wait = max(int(flood.seconds), 1)
-                pace.record_flood(wait)
+                pace.record_flood(wait, bucket=bucket)
                 left = pace.remaining()
                 if (
                     attempt >= pace.FLOOD_MAX_RETRIES

@@ -368,14 +368,26 @@ def _check(state: CloneState) -> None:
         if not isinstance(intent, dict):
             raise ValueError("invalid send intent")
         sources = intent.get("sources")
+        random_ids = intent.get("random_ids")
+        allowed_keys = {"kind", "sources"} | (
+            {"random_ids"} if "random_ids" in intent else set()
+        )
         if (
             leg not in ("posts", "discussion")
-            or set(intent) != {"kind", "sources"}
+            or set(intent) != allowed_keys
             or intent["kind"] not in ("batch", "rest")
             or not isinstance(sources, list)
             or not sources
             or not all(type(item) is int and item > 0 for item in sources)
             or (intent["kind"] == "rest" and len(sources) != 1)
+            or (
+                random_ids is not None
+                and (
+                    not isinstance(random_ids, list)
+                    or len(random_ids) != len(sources)
+                    or not all(type(item) is int and item > 0 for item in random_ids)
+                )
+            )
         ):
             raise ValueError("invalid send intent")
 

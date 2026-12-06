@@ -172,6 +172,78 @@ def ensure_cache_dir(clone_state: state.CloneState) -> Path:
     return ensure_state_dir("clones", cache_dir(clone_state).name)
 
 
+def clear_batch_cache(clone_state: state.CloneState, source_ids) -> None:
+    """Remove cached download files for settled ``source_ids`` only, leaving any
+    concurrently prefetched batches untouched; drop the directory when empty."""
+    directory = cache_dir(clone_state)
+    if not directory.is_dir():
+        return
+    prefixes = tuple(f"src-{sid}" for sid in source_ids) + tuple(
+        f"thumb-{sid}" for sid in source_ids
+    )
+    for entry in list(directory.iterdir()):
+        name = entry.name
+        if any(name == prefix or name.startswith(f"{prefix}.") for prefix in prefixes):
+            entry.unlink(missing_ok=True)
+    try:
+        directory.rmdir()
+    except OSError:
+        pass
+
+
+class MediaPrefetcher:
+    """Bounded background downloader overlapping batch N+1 fetch with batch N send."""
+
+    def __init__(self, tg, clone_state: state.CloneState, source, paces, progress):
+        self._tg = tg
+        self._clone_state = clone_state
+        self._source = source
+        self._paces = paces
+        self._progress = progress
+        self._tasks: dict[int, asyncio.Task[Path | None]] = {}
+        self._sem = asyncio.Semaphore(2)
+
+    def schedule(self, messages) -> None:
+        if pace.exhausted():
+            return
+        cache = ensure_cache_dir(self._clone_state)
+        for message in messages:
+            media = getattr(message, "media", None)
+            if not isinstance(
+                media, (types.MessageMediaPhoto, types.MessageMediaDocument)
+            ):
+                continue
+            if message.id in self._tasks or cached_download(message, cache) is not None:
+                continue
+            self._tasks[message.id] = asyncio.create_task(self._fetch(message, cache))
+
+    async def _fetch(self, message, cache: Path) -> Path | None:
+        async with self._sem:
+            if pace.exhausted():
+                return None
+            if (hit := cached_download(message, cache)) is not None:
+                return hit
+            await self._paces.media.wait()
+            return await download_for_reupload(
+                self._tg, message, cache, self._progress, source=self._source
+            )
+
+    async def wait_for(self, message_id: int) -> Path | None:
+        task = self._tasks.pop(message_id, None)
+        if task is None:
+            return None
+        path = await task
+        return path if path is not None and path.is_file() else None
+
+    async def close(self) -> None:
+        tasks = list(self._tasks.values())
+        self._tasks.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
 def complete_marker(target: Path) -> Path:
     """Sibling file that means "this cached download finished".
 
