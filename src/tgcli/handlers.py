@@ -268,6 +268,12 @@ async def clone_sync(tg, args, account) -> dict:
     )
 
 
+async def clone_verify(tg, args, account) -> dict:
+    from tgcli.clone import verify as verify_clone
+
+    return await verify_clone.verify_clone(tg, args.source, limit=args.limit)
+
+
 async def media_download(tg, args, account) -> dict:
     from tgcli.commands import media as media_cmd, media_bulk
 
