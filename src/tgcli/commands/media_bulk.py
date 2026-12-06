@@ -421,7 +421,7 @@ async def manifest(
 
     try:
         entity = await chatref.resolve(tg, source)
-    except ValueError:
+    except (ValueError, telethon_errors.ChannelPrivateError):
         raise NotFoundError(f"dialog not found: {source!r}") from None
 
     items = []

@@ -1,3 +1,4 @@
+from telethon import errors as telethon_errors
 from telethon.tl import functions
 
 from tgcli import chatref
@@ -7,7 +8,7 @@ from tgcli.errors import NotFoundError
 async def _entity(tg, chat: str):
     try:
         return await chatref.resolve(tg, chat)
-    except ValueError:
+    except (ValueError, telethon_errors.ChannelPrivateError):
         raise NotFoundError(f"dialog not found: {chat!r}") from None
 
 
@@ -34,14 +35,18 @@ def _kind(entity) -> str:
     return "user"
 
 
-async def fetch_info(tg, chat: str) -> dict:
-    entity = await _entity(tg, chat)
+def _info_from_entity(entity, chat: str) -> dict:
     return {
         "id": entity.id,
         "name": _name(entity, chat),
         "kind": _kind(entity),
         "username": getattr(entity, "username", None),
     }
+
+
+async def fetch_info(tg, chat: str) -> dict:
+    entity = await _entity(tg, chat)
+    return _info_from_entity(entity, chat)
 
 
 def _role(entity) -> str | None:
@@ -101,7 +106,7 @@ def _capabilities(entity) -> dict[str, bool | None]:
 
 async def fetch_info_full(tg, chat: str) -> dict:
     entity = await _entity(tg, chat)
-    base = await fetch_info(tg, chat)
+    base = _info_from_entity(entity, chat)
     full = None
     if getattr(entity, "broadcast", False) or getattr(entity, "megagroup", False):
         response = await tg(functions.channels.GetFullChannelRequest(channel=entity))

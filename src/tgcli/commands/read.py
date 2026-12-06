@@ -1,16 +1,49 @@
+from telethon import errors as telethon_errors
+
 from tgcli import chatref, pace
 from tgcli.errors import NotFoundError
 from tgcli.messages import dialog_name, message_to_dict
 
 
 async def fetch_message(tg, chat: str, message_id: int, context: int = 0) -> dict:
+    batch_ids = (
+        [
+            item
+            for item in range(message_id - context, message_id + context + 1)
+            if item > 0
+        ]
+        if context > 0
+        else None
+    )
+
     async def fetch(peer):
+        if batch_ids is not None:
+            raw = await tg.get_messages(peer, ids=batch_ids)
+            items = list(raw) if raw is not None else []
+            by_id = {
+                item.id: item
+                for item in items
+                if item is not None and getattr(item, "id", None) is not None
+            }
+            target = by_id.get(message_id)
+            neighbors = [
+                by_id[item_id]
+                for item_id in batch_ids
+                if item_id != message_id and item_id in by_id
+            ]
+            seen = getattr(target, "chat", None)
+            if seen is None:
+                for item in neighbors:
+                    seen = getattr(item, "chat", None)
+                    if seen is not None:
+                        break
+            return (target, neighbors), seen
         message = await tg.get_messages(peer, ids=message_id)
-        return message, getattr(message, "chat", None)
+        return (message, []), getattr(message, "chat", None)
 
     try:
-        entity, message = await chatref.resolve_with(tg, chat, fetch)
-    except ValueError:
+        entity, (message, neighbors) = await chatref.resolve_with(tg, chat, fetch)
+    except (ValueError, telethon_errors.ChannelPrivateError):
         raise NotFoundError(f"dialog not found: {chat!r}") from None
     if message is None:
         raise NotFoundError(f"message not found: {message_id}")
@@ -20,15 +53,7 @@ async def fetch_message(tg, chat: str, message_id: int, context: int = 0) -> dic
         "message": message_to_dict(message, entity),
     }
     if context > 0:
-        ids = [
-            item
-            for item in range(message_id - context, message_id + context + 1)
-            if item > 0 and item != message_id
-        ]
-        neighbors = await tg.get_messages(entity, ids=ids)
-        data["context"] = [
-            message_to_dict(item, entity) for item in neighbors if item is not None
-        ]
+        data["context"] = [message_to_dict(item, entity) for item in neighbors]
     return data
 
 
@@ -63,7 +88,7 @@ async def fetch_messages(
 
     try:
         entity, found = await chatref.resolve_with(tg, chat, fetch)
-    except ValueError:
+    except (ValueError, telethon_errors.ChannelPrivateError):
         raise NotFoundError(f"dialog not found: {chat!r}") from None
 
     messages = [message_to_dict(message, entity) for message in found]
