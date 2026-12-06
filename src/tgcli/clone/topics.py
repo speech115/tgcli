@@ -1,10 +1,12 @@
 """Forum destinations and topic maps for forum clones."""
 
+from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
 from tgcli import confirm, safety
 from tgcli.clone import state
 from tgcli.errors import PolicyError
+from tgcli.output import note
 
 GENERAL_TOPIC_ID = 1
 
@@ -67,13 +69,49 @@ async def create_topic(
             "source_topic_id": source_topic_id,
         },
     )
-    response = await mutate(request)
+    try:
+        response = await mutate(request)
+    except (
+        telethon_errors.PremiumAccountRequiredError,
+        telethon_errors.DocumentInvalidError,
+        telethon_errors.ChatAdminRequiredError,
+        telethon_errors.BadRequestError,
+    ) as exc:
+        if icon_emoji_id is None or not _icon_emoji_refusal(exc):
+            raise
+        note(
+            f"warning: clone forum topic {source_topic_id} custom icon skipped "
+            f"({exc}); creating topic with default icon"
+        )
+        fallback = functions.messages.CreateForumTopicRequest(
+            peer=destination,
+            title=title,
+            random_id=random_id,
+            icon_color=icon_color,
+            icon_emoji_id=None,
+        )
+        response = await mutate(fallback)
     [destination_topic_id] = confirm.confirmed_ids(
         response, [random_id], what="the complete cloned batch"
     )
     clone_state.record_topic(source_topic_id, destination_topic_id)
     state.save(clone_state)
     return destination_topic_id
+
+
+def _icon_emoji_refusal(exc: Exception) -> bool:
+    if isinstance(
+        exc,
+        (
+            telethon_errors.PremiumAccountRequiredError,
+            telethon_errors.DocumentInvalidError,
+        ),
+    ):
+        return True
+    message = str(getattr(exc, "message", "") or exc).upper()
+    return any(
+        token in message for token in ("ICON", "EMOJI", "PREMIUM", "DOCUMENT_INVALID")
+    )
 
 
 def topic_id_of(message) -> int:

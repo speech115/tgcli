@@ -15,6 +15,8 @@ from tgcli.errors import PolicyError
 
 _FLATTEN_FIELDS = ("todo_item_id", "poll_option")
 
+REPLY_HEADER_TYPES = (types.MessageReplyHeader, types.MessageReplyStoryHeader)
+
 
 @dataclass(frozen=True)
 class Classification:

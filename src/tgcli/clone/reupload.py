@@ -247,7 +247,19 @@ def cached_download(message, workdir: Path) -> Path | None:
     return None
 
 
-async def download_for_reupload(tg, message, workdir: Path, progress=None) -> Path:
+async def _refresh_source_media(tg, source, message_id: int):
+    refreshed = await tg.get_messages(source, ids=message_id)
+    if refreshed is None or getattr(refreshed, "media", None) is None:
+        raise PolicyError(
+            f"clone media file reference refresh returned no media for "
+            f"message {message_id}"
+        )
+    return refreshed.media
+
+
+async def download_for_reupload(
+    tg, message, workdir: Path, progress=None, *, source=None
+) -> Path:
     if (hit := cached_download(message, workdir)) is not None:
         return hit
     target = workdir / f"src-{message.id}"
@@ -262,6 +274,11 @@ async def download_for_reupload(tg, message, workdir: Path, progress=None) -> Pa
         part = target.with_name(f"{target.name}.part")
         media_id = media_identity(message.media)
         offset = resume_offset(part, size, media_id)
+        refresh_cb = (
+            None
+            if source is None
+            else lambda: _refresh_source_media(tg, source, message.id)
+        )
         written = await download_resumable_windowed(
             tg,
             message.media,
@@ -272,6 +289,7 @@ async def download_for_reupload(tg, message, workdir: Path, progress=None) -> Pa
             checkpoint=lambda current: _write_checkpoint(part, size, media_id, current),
             progress=clone_progress.transfer_of(progress, message, "download"),
             should_stop=pace.exhausted,
+            refresh_media=refresh_cb,
         )
         if written != size and pace.exhausted():
             raise pace.CapReached(
