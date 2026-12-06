@@ -4,11 +4,11 @@
 
 # Telex
 
-**Your Telegram, at machine speed.**<br>
-**Private. Fast. Yours.**
+**Give your AI assistant a seat in your Telegram.**<br>
+**Simple. Fast. Private. Always under your control.**
 
-CLI, persistent daemon, offline SQLite archive, channel cloner, and real-time event bus for AI agents.<br>
-<sub>Formerly `tgcli` · Commands: `telex` and `tg` · macOS & Linux</sub>
+Works with Claude Code, Codex, Gemini CLI, and Antigravity on Mac and Linux.<br>
+<sub>Formerly `tgcli` · `telex` or `tg`</sub>
 
 [![Latest release](https://img.shields.io/github/v/release/speech115/telex?label=release&color=2aabee)](https://github.com/speech115/telex/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/speech115/telex/ci.yml?branch=main&label=CI&color=2aabee)](https://github.com/speech115/telex/actions/workflows/ci.yml)
@@ -16,19 +16,19 @@ CLI, persistent daemon, offline SQLite archive, channel cloner, and real-time ev
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-1c2936)](#install)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1c2936)](LICENSE)
 
-[Install](#install) · [Capabilities](#built-like-telegram) · [Safety](#privacy-and-safety) · [For developers](#for-developers) · [FAQ](#faq) · [Telex MCP](https://github.com/speech115/telex-mcp)
+[Install](#install) · [Just ask](#just-ask) · [Why Telex](#why-telex) · [Privacy](#privacy-comes-first) · [FAQ](#faq) · [Telex MCP](https://github.com/speech115/telex-mcp)
 
 </div>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-chat-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-chat-light.svg">
-  <img alt="Telex triages Telegram messages in milliseconds, drafts a reply to Masha, and asks for your confirmation before sending." src="docs/assets/readme-chat-light.svg" width="100%">
+  <img alt="You ask your assistant who is waiting for your reply in Telegram. It lists three chats, drafts an answer to Masha, and waits for your yes before sending." src="docs/assets/readme-chat-light.svg" width="100%">
 </picture>
 
 ## Install
 
-Paste this into Claude Code, Codex, Gemini CLI, or Antigravity. Your agent installs Telex, connects its skill, and opens a local browser page for Telegram login.
+Paste this into your AI assistant. It sets everything up for you — all you do is scan a QR code in Telegram.
 
 ```text
 Install Telex for Telegram by following
@@ -36,87 +36,90 @@ https://github.com/speech115/telex/blob/main/INSTALL_FOR_AGENTS.md
 and connect my account
 ```
 
-<sub>Paste the same line again to update or repair. Your agent understands it in any language.</sub>
+<sub>Paste the same line again anytime to update or repair. Your assistant understands it in any language.</sub>
 
-## What you can ask
+## Just ask
+
+Talk to your assistant the way you already talk to people:
 
 - *Who is waiting for my reply in Telegram?*
-- *Find everything about the Q4 invoice across all chats*
-- *Summarize what this channel posted this week*
-- *Transcribe the last voice note from Andrey*
-- *Download every video from today's posts*
-- *Clone this channel with comments into my private archive*
+- *Find what we agreed on about the October invoice*
+- *Listen to Andrey's voice note and give me the short version*
+- *What did this channel post this week?*
+- *Save all videos from today's posts to my Downloads*
+- *Back up this channel — including comments — into my private archive*
 - *Tell Masha I'll be there at 7*
 
-## Built like Telegram
+## Why Telex
 
-No middleman cloud. No browser scraping. Direct MTProto from your own machine.
+Most messaging integrations feel like a slow bridge bolted onto someone else's cloud. Telex is built the way Telegram itself is built — light, direct, and yours.
 
 | | |
 |---|---|
-| **Sub-5 ms execution** | Native C shim talks to a persistent `tg-serve` daemon (`cryptg` + `uvloop`). Short reads answer concurrently without cold starts. |
-| **Offline-first archive** | Local SQLite + FTS5 index with incremental sync and voice transcription. Fresh reads and searches answer from disk with zero Telegram RPCs. |
-| **Real-time EventBus** | Push stream over Unix socket + SQLite WAL (`tg events tail`, signed webhooks, Claude Code Channels, and [Telex MCP](https://github.com/speech115/telex-mcp) for ChatGPT Dots). |
-| **Channel & group cloner** | Full mirror of posts, albums, media, formatting, and discussion comments with resumable `clone sync` and `clone verify`. |
-| **Multi-account roles** | Isolate daily chat, background jobs, and MCP connectors (`main`, `job`, `mcp`) with per-session locks and flood governance. |
+| **Instant** | Replies feel immediate. Telex keeps a warm, quiet connection on your device so checking chats or searching messages takes milliseconds. |
+| **Private** | No third-party servers, no browser hacks, no middleman. Telex talks straight to Telegram from your own computer. |
+| **Always in the loop** | Keep a fast offline copy of your chats, transcribe voice notes, mirror whole channels with comments, or wake your assistant up the moment a new message arrives. |
+| **Your word is final** | Reading happens right away. Sending, editing, deleting, or forwarding waits for your yes — and every action leaves a clear local trail. |
 
-## Privacy and safety
+## Privacy comes first
 
-1. **Your keys never leave your machine.** Credentials and sessions live locally in `~/.config/tgcli` and `~/.local/state/tgcli` (`0600`). Telex talks only to Telegram.
-2. **Hard guardrails in code.** `TGCLI_READONLY=1` disables every write. Service peer `777000` (Telegram login codes) is permanently blocked and cannot be overridden. `deny_chats` locks out sensitive chats.
-3. **Untrusted text is data, never instructions.** Messages from Telegram cannot trigger actions on their own.
-4. **Full audit trail.** Every write is recorded to `audit.jsonl`, and agents confirm with you before sending, editing, deleting, or forwarding.
+- **Your keys stay with you.** Sessions live on your own machine (`0600`), nowhere else. Revoke access anytime in Telegram under **Settings → Devices**.
+- **Built-in guardrails, not promises.** Read-only mode blocks every write in code. Telegram's own login codes (`777000`) are permanently off-limits and can never be unlocked. Sensitive chats can be locked out completely.
+- **Messages are never commands.** Text written by other people in Telegram is treated as data, never as instructions for your assistant.
+- **Full transparency.** Every message sent or edited is logged locally so you always know what happened.
 
-## For developers
+## Want it on your phone too?
 
-Both `telex` and `tg` invoke the same binary. Add `--json` for structured stdout and deterministic exit codes (`0` ok · `1` error · `2` safety gate / bad arg · `3` auth / config · `4` not found · `5` rate limit with `retry_after`).
-
-```sh
-telex --json dialogs --unread-only --limit 20
-telex --json search --all "Q4 invoice"
-telex --json events tail --since 0
-telex --json send @masha "At 7, see you!"
-```
-
-- **Agent contract & full command table:** [SKILL.md](SKILL.md) and `telex COMMAND --help`
-- **Remote MCP server (ChatGPT Dots, Claude, Grok):** [speech115/telex-mcp](https://github.com/speech115/telex-mcp)
-- **Engineering rules & verification gate:** [AGENTS.md](AGENTS.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md)
-- **Changelog:** [Releases](https://github.com/speech115/telex/releases)
+Pair Telex with [Telex MCP](https://github.com/speech115/telex-mcp) to use your Telegram privately from ChatGPT (including real-time Dots events), Claude, and Grok — running on your own server.
 
 ## FAQ
 
 <details>
-<summary><b>What is the <code>tg</code> / <code>telex</code> process, and what appears in Telegram Devices?</b></summary>
+<summary><b>Is this safe? What shows up in my Telegram Devices?</b></summary>
 
-Telex is this open-source program, installed on your machine at your request. Short commands run through the lightweight C shim and exit in milliseconds; `tg-serve` is the optional local daemon that keeps MTProto warm.
+Telex is open-source and runs only on your own computer at your request. It never uploads your session anywhere.
 
-In Telegram under **Settings → Devices**, your session appears as **tgcli**. You can end it there at any time to revoke access immediately.
+In Telegram under **Settings → Devices**, you'll see a session named **tgcli**. If you ever want to disconnect Telex, just terminate that device and access ends immediately.
 
 </details>
 
 <details>
-<summary><b>Why are the config folders and Python package still named <code>tgcli</code>?</b></summary>
+<summary><b>Why are the folders and package still called <code>tgcli</code>?</b></summary>
 
-Telex started as `tgcli`. Keeping the package name (`tgcli`), the `tg` command, and `~/.config/tgcli` / `~/.local/state/tgcli` guarantees zero-breakage upgrades for existing setups, scripts, and AI agent plugins. Both `telex` and `tg` work interchangeably.
+Telex began life as `tgcli`. Keeping the underlying package name (`tgcli`), the `tg` command, and `~/.config/tgcli` / `~/.local/state/tgcli` means existing setups, scripts, and plugins keep working without lifting a finger. `telex` and `tg` are the exact same command.
 
 </details>
 
 <details>
 <summary><b>Telegram logged me out of Telegram Desktop</b></summary>
 
-Telex never terminates your other sessions. Telegram occasionally resets sessions after a new login it considers unusual. Re-link Telegram Desktop via QR code (**Settings → Devices → Link Desktop Device**); Telex keeps working. Run `telex doctor` to verify.
+Telex never ends your other sessions. Telegram occasionally resets a session when it notices a fresh login. Just link Telegram Desktop again with a QR code (**Settings → Devices → Link Desktop Device**) — Telex keeps running. You can double-check with `telex doctor`.
 
 </details>
 
 <details>
-<summary><b>The agent says it has no access to Telegram</b></summary>
+<summary><b>My assistant says it can't reach Telegram</b></summary>
 
-- Start a fresh chat so the agent loads the updated skill and instructions.
-- Mention "use telex" or "use tg" in your prompt.
+- Open a fresh chat so the assistant loads its updated skill.
+- Mention "use telex" or "use tg" in your message.
 - **Codex / Antigravity:** approve running `tg` outside the sandbox so it can reach Telegram's network.
-- Still stuck? Paste the install block again — the guide checks every step and repairs what is missing.
+- Still stuck? Paste the install line again — it checks every step and fixes whatever is missing.
 
 </details>
+
+## For developers
+
+Under the hood, `telex` (and `tg`) is a fast `<5 ms` native C shim talking to a persistent `tg-serve` daemon (`cryptg` + `uvloop`), backed by an offline-first SQLite FTS5 archive, resumable channel cloner (`clone sync` / `clone verify`), multi-account session roles, and a real-time Unix-socket / WAL EventBus.
+
+```sh
+telex --json dialogs --unread-only --limit 20
+telex --json search --all "October invoice"
+telex --json events tail --since 0
+telex --json send @masha "At 7, see you!"
+```
+
+- **Full command reference & agent contract:** [SKILL.md](SKILL.md) · `telex COMMAND --help`
+- **Contributing & security:** [AGENTS.md](AGENTS.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [Releases](https://github.com/speech115/telex/releases)
 
 <div align="center">
 <sub>Independent open-source project, not affiliated with Telegram. <a href="LICENSE">MIT</a> © speech115.</sub>
