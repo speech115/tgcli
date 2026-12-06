@@ -9,8 +9,6 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import cast
 
-from telethon import utils as telethon_utils
-
 from tgcli import atomic, state_paths
 
 
@@ -51,6 +49,18 @@ def remaining(
     return max(math.ceil(deadline - current), 1)
 
 
+def active_cooldowns(path: Path, *, now: float | None = None) -> dict[str, int]:
+    """Every active cooldown on ``path`` as ``{constructor_id: remaining_seconds}``."""
+    if not path.is_file():
+        return {}
+    current = time.time() if now is None else now
+    return {
+        key: max(math.ceil(deadline - current), 1)
+        for key, deadline in _load(path).items()
+        if deadline > current
+    }
+
+
 def record(
     path: Path, constructor_id: int, seconds: int, *, now: float | None = None
 ) -> None:
@@ -77,6 +87,8 @@ def request_constructor_id(request: object) -> int | None:
 
 
 def request_constructor_ids(request: object) -> list[int]:
+    from telethon import utils as telethon_utils
+
     items = (
         list(cast(Iterable[object], request))
         if telethon_utils.is_list_like(request)

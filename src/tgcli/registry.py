@@ -202,6 +202,7 @@ COMMANDS: dict[str, Command] = {
         prepare=preflight.limit("clone sync"),
     ),
     "doctor": Command(kind="local-read", needs="config", run=_handler("doctor")),
+    "status": Command(kind="local-read", needs="config", run=_handler("status")),
     "hook claude-code": Command(
         kind="local-read",
         needs="none",

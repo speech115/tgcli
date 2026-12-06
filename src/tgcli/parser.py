@@ -167,6 +167,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_dialogs.add_argument("--unread-only", action="store_true")
     p_dialogs.add_argument("--kind", choices=["user", "group", "channel"])
 
+    sub.add_parser(
+        "status",
+        help="Offline overview of all accounts, daemons, archives, and clones",
+        parents=[global_flags],
+    )
+
     p_doctor = sub.add_parser(
         "doctor", help="Check environment and session health", parents=[global_flags]
     )
