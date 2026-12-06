@@ -252,6 +252,29 @@ async def test_regular_telethon_client_sleeps_a_short_flood_and_resends(
     assert sleeps == [30]
 
 
+async def test_regular_telethon_client_short_flood_feeds_adaptive_pace(
+    tmp_path, monkeypatch
+):
+    async def fake_sleep(seconds):
+        return None
+
+    monkeypatch.setattr("telethon.client.users.asyncio.sleep", fake_sleep)
+    spacing = pace.Pace(
+        0.3,
+        free=0,
+        min_interval=0.15,
+        max_interval=4.0,
+    )
+    tg = session._make_client(Path(tmp_path / "regular-adaptive"), ACCOUNT)
+    sender = FloodingSender(5)
+
+    result = await tg._call(sender, _read_request())
+
+    assert isinstance(result, types.messages.AffectedMessages)
+    await spacing.wait()
+    assert spacing.interval == 4.0
+
+
 async def test_regular_telethon_client_raises_a_long_flood_unslept(
     tmp_path, monkeypatch
 ):
