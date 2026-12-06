@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from tgcli.errors import PolicyError
 
 PROCESS_TIMEOUT_SECONDS = 15 * 60
 TRANSCRIBE_COMMAND = "transcribe"
+TRANSCRIBE_WORKERS = 2
 
 
 class _RetryableError(Exception):
@@ -135,6 +137,17 @@ def _base_result(limit: int, max_attempts: int) -> dict[str, Any]:
     }
 
 
+def _run_one(
+    command: str, media_path: Path
+) -> tuple[str, tuple[str, str, str] | _RetryableError | _TerminalError]:
+    try:
+        return ("ok", _run_engine(command, media_path))
+    except _RetryableError as exc:
+        return ("retryable", exc)
+    except _TerminalError as exc:
+        return ("terminal", exc)
+
+
 def run_queue(
     conn,
     account_dir: Path,
@@ -142,10 +155,14 @@ def run_queue(
     limit: int,
     max_attempts: int,
     should_stop: Callable[[], bool] | None = None,
+    workers: int = TRANSCRIBE_WORKERS,
 ) -> dict[str, Any]:
     """Drain the newest ready queue rows through the local Parakeet CLI.
 
-    ``should_stop`` is the `--max-runtime` cap, checked between rows.
+    Ready media files run in bounded concurrent waves of ``workers`` processes
+    so ffmpeg preparation and engine startup overlap across files while SQLite
+    updates stay ordered and atomic. ``should_stop`` is the ``--max-runtime``
+    cap, checked before each wave.
     """
     result = _base_result(limit, max_attempts)
     with conn:
@@ -155,14 +172,114 @@ def run_queue(
     if not rows:
         return result
     command = _engine_path()
-    for row in rows:
-        if should_stop is not None and should_stop():
-            result["stop_reason"] = "wall_clock_cap"
-            break
-        peer_id = int(row["peer_id"])
-        message_id = int(row["message_id"])
-        try:
-            media_path = _resolve_media_path(account_dir, row.get("media_path"))
+    wave_size = max(1, workers)
+    pending: list[tuple[dict[str, Any], Path]] = []
+
+    def _drain_wave(
+        wave: list[tuple[dict[str, Any], Path]],
+        pool: ThreadPoolExecutor | None,
+    ) -> None:
+        if not wave:
+            return
+        result["attempted"] += len(wave)
+        if pool is None or len(wave) == 1:
+            outcomes = [_run_one(command, path) for _, path in wave]
+        else:
+            futures = [pool.submit(_run_one, command, path) for _, path in wave]
+            outcomes = [future.result() for future in futures]
+        with conn:
+            for (row, _path), (kind, payload) in zip(wave, outcomes, strict=True):
+                peer_id = int(row["peer_id"])
+                message_id = int(row["message_id"])
+                if kind == "ok":
+                    assert isinstance(payload, tuple)
+                    text, model, model_version = payload
+                    store_mod.record_transcript_success(
+                        conn,
+                        peer_id,
+                        message_id,
+                        text=text,
+                        model=model,
+                        model_version=model_version,
+                    )
+                    result["transcribed"] += 1
+                elif kind == "retryable":
+                    assert isinstance(payload, _RetryableError)
+                    status = (
+                        "no_transcript"
+                        if int(row["attempts"]) + 1 >= max_attempts
+                        else "retryable"
+                    )
+                    error = _error_text(payload)
+                    store_mod.record_transcript_failure(
+                        conn,
+                        peer_id,
+                        message_id,
+                        status=status,
+                        error=error,
+                    )
+                    result[
+                        "no_transcript" if status == "no_transcript" else "retryable"
+                    ] += 1
+                    result["errors"].append(
+                        {
+                            "peer_id": peer_id,
+                            "message_id": message_id,
+                            "status": status,
+                            "error": error,
+                        }
+                    )
+                else:
+                    assert isinstance(payload, _TerminalError)
+                    error = _error_text(payload)
+                    store_mod.record_transcript_failure(
+                        conn,
+                        peer_id,
+                        message_id,
+                        status="no_transcript",
+                        error=error,
+                    )
+                    result["no_transcript"] += 1
+                    result["errors"].append(
+                        {
+                            "peer_id": peer_id,
+                            "message_id": message_id,
+                            "status": "no_transcript",
+                            "error": error,
+                        }
+                    )
+        wave.clear()
+
+    pool = ThreadPoolExecutor(max_workers=wave_size) if wave_size > 1 else None
+    try:
+        for row in rows:
+            if not pending and should_stop is not None and should_stop():
+                result["stop_reason"] = "wall_clock_cap"
+                break
+            peer_id = int(row["peer_id"])
+            message_id = int(row["message_id"])
+            try:
+                media_path = _resolve_media_path(account_dir, row.get("media_path"))
+            except _TerminalError as exc:
+                error = _error_text(exc)
+                with conn:
+                    store_mod.record_transcript_failure(
+                        conn,
+                        peer_id,
+                        message_id,
+                        status="no_transcript",
+                        error=error,
+                    )
+                result["no_transcript"] += 1
+                result["errors"].append(
+                    {
+                        "peer_id": peer_id,
+                        "message_id": message_id,
+                        "status": "no_transcript",
+                        "error": error,
+                    }
+                )
+                continue
             if not media_path.is_file():
                 with conn:
                     media_mod.record_media_failure(
@@ -173,62 +290,21 @@ def run_queue(
                     )
                 result["skipped_missing_media"] += 1
                 continue
-            result["attempted"] += 1
-            text, model, model_version = _run_engine(command, media_path)
-        except _RetryableError as exc:
-            status = (
-                "no_transcript"
-                if int(row["attempts"]) + 1 >= max_attempts
-                else "retryable"
-            )
-            error = _error_text(exc)
-            with conn:
-                store_mod.record_transcript_failure(
-                    conn,
-                    peer_id,
-                    message_id,
-                    status=status,
-                    error=error,
-                )
-            result["no_transcript" if status == "no_transcript" else "retryable"] += 1
-            result["errors"].append(
-                {
-                    "peer_id": peer_id,
-                    "message_id": message_id,
-                    "status": status,
-                    "error": error,
-                }
-            )
-        except _TerminalError as exc:
-            error = _error_text(exc)
-            with conn:
-                store_mod.record_transcript_failure(
-                    conn,
-                    peer_id,
-                    message_id,
-                    status="no_transcript",
-                    error=error,
-                )
-            result["no_transcript"] += 1
-            result["errors"].append(
-                {
-                    "peer_id": peer_id,
-                    "message_id": message_id,
-                    "status": "no_transcript",
-                    "error": error,
-                }
-            )
-        else:
-            with conn:
-                store_mod.record_transcript_success(
-                    conn,
-                    peer_id,
-                    message_id,
-                    text=text,
-                    model=model,
-                    model_version=model_version,
-                )
-            result["transcribed"] += 1
+            pending.append((row, media_path))
+            if len(pending) >= wave_size:
+                if should_stop is not None and should_stop():
+                    result["stop_reason"] = "wall_clock_cap"
+                    pending.clear()
+                    break
+                _drain_wave(pending, pool)
+        if pending:
+            if should_stop is not None and should_stop():
+                result["stop_reason"] = "wall_clock_cap"
+            else:
+                _drain_wave(pending, pool)
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
     result["remaining"] = bool(
         store_mod.list_transcript_queue(conn, limit=1, max_attempts=max_attempts)
     )

@@ -348,7 +348,7 @@ def test_transcribe_stops_between_rows_at_the_wall_clock_cap(tmp_path, monkeypat
     media_dir = tmp_path / "account" / "media" / "7"
     media_dir.mkdir(parents=True)
     try:
-        for message_id in (1, 2):
+        for message_id in (1, 2, 3):
             (media_dir / f"{message_id}.ogg").write_bytes(b"voice")
             store.upsert_message(conn, 7, _payload(message_id, "caption"))
             media_module.set_media_path(
@@ -379,10 +379,59 @@ def test_transcribe_stops_between_rows_at_the_wall_clock_cap(tmp_path, monkeypat
             max_attempts=3,
             should_stop=lambda: len(runs) >= 1,
         )
-        assert len(runs) == 1
-        assert result["transcribed"] == 1
+        assert len(runs) == transcribe_module.TRANSCRIBE_WORKERS
+        assert result["transcribed"] == transcribe_module.TRANSCRIBE_WORKERS
         assert result["remaining"] is True
         assert result["stop_reason"] == "wall_clock_cap"
+    finally:
+        conn.close()
+
+
+def test_transcribe_runs_ready_files_concurrently(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    conn = _connection(tmp_path)
+    media_dir = tmp_path / "account" / "media" / "7"
+    media_dir.mkdir(parents=True)
+    try:
+        for message_id in (1, 2, 3, 4):
+            (media_dir / f"{message_id}.ogg").write_bytes(b"voice")
+            store.upsert_message(conn, 7, _payload(message_id, "caption"))
+            media_module.set_media_path(
+                conn,
+                7,
+                message_id,
+                path=f"media/7/{message_id}.ogg",
+                media_kind="voice",
+            )
+        conn.commit()
+        monkeypatch.setattr(
+            transcribe_module.shutil, "which", lambda _: "/bin/transcribe"
+        )
+        lock = threading.Lock()
+        active = 0
+        peak = 0
+
+        def fake_run(argv, **_kwargs):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(0.02)
+            output_dir = Path(argv[argv.index("--out") + 1])
+            (output_dir / "manifest.json").write_text('{"engine": "parakeet-v3"}')
+            (output_dir / "transcript.json").write_text('{"turns": [{"text": "ok"}]}')
+            with lock:
+                active -= 1
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(transcribe_module.subprocess, "run", fake_run)
+        result = transcribe_module.run_queue(
+            conn, tmp_path / "account", limit=20, max_attempts=3
+        )
+        assert result["transcribed"] == 4
+        assert peak > 1
     finally:
         conn.close()
 
