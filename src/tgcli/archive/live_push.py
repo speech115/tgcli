@@ -149,9 +149,30 @@ def _apply_channel(
         if peer_id in (account.get("pending_catchups") or ()):
             conn.rollback()
             return "fallback"
-        if store_mod.get_sync_state(conn, peer_id) is None:
+        state = store_mod.get_sync_state(conn, peer_id)
+        if state is None:
             conn.rollback()
             return "fallback"
+        pts = getattr(update, "pts", None)
+        pts_count = getattr(update, "pts_count", None)
+        stored_pts = state.get("channel_pts")
+        next_channel_pts: int | None = None
+        if (
+            isinstance(stored_pts, int)
+            and stored_pts > 0
+            and not isinstance(pts, bool)
+            and not isinstance(pts_count, bool)
+            and isinstance(pts, int)
+            and isinstance(pts_count, int)
+            and pts_count > 0
+        ):
+            if pts <= stored_pts:
+                conn.rollback()
+                return "duplicate"
+            if pts != stored_pts + pts_count:
+                conn.rollback()
+                return "fallback"
+            next_channel_pts = pts
         events = changes_engine._map_update(
             update, chats=(), skipped={}, private_deletes=False
         )
@@ -159,6 +180,17 @@ def _apply_channel(
             conn.rollback()
             return "fallback"
         sync_mod.apply_events(conn, events, commit=False)
+        if next_channel_pts is not None:
+            store_mod.upsert_sync_state(
+                conn,
+                peer_id,
+                oldest_id=None,
+                newest_id=None,
+                more=bool(state["more"]),
+                last_error=state.get("last_error"),
+                channel_pts=next_channel_pts,
+                touch_sync=True,
+            )
         store_mod.write_account_sync(conn, touch_sync=True)
     except Exception:
         if conn.in_transaction:
