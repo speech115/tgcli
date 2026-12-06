@@ -68,7 +68,7 @@ async def test_paged_by_default_lets_the_first_pages_through(pace_clock):
     rows = [row async for row in pace.paged(_rows(700), 100)]
 
     assert len(rows) == 700
-    assert pace_clock.sleeps == [3.0, 3.0]
+    assert pace_clock.sleeps == [pace.PAGE_WAIT_S, pace.PAGE_WAIT_S]
 
 
 class Sender:
@@ -104,3 +104,71 @@ async def test_call_does_not_retry_short_floods():
 
     assert send.calls == 1
     assert time.sleeps == []
+
+
+async def test_adaptive_pace_backs_off_on_flood_and_recovers_after_clean_calls():
+    time = Clock()
+    spacing = Pace(
+        0.5,
+        free=0,
+        min_interval=0.25,
+        max_interval=4.0,
+        recover_after=4,
+        recover_factor=0.5,
+        sleep=time.sleep,
+        clock=time.clock,
+    )
+
+    await spacing.wait()
+    pace.record_flood(2)
+    await spacing.wait()
+
+    assert spacing.interval == 2.0
+    assert time.sleeps == [2.0]
+
+    for _ in range(4):
+        await spacing.wait()
+    assert spacing.interval == 1.0
+
+    for _ in range(8):
+        await spacing.wait()
+    assert spacing.interval == 0.25
+
+
+async def test_adaptive_pace_backs_off_when_send_raises_flood():
+    time = Clock()
+    spacing = Pace(
+        0.5,
+        free=0,
+        min_interval=0.25,
+        max_interval=3.0,
+        sleep=time.sleep,
+        clock=time.clock,
+    )
+    send = Sender(_flood(10))
+
+    with pytest.raises(telethon_errors.FloodWaitError):
+        await spacing.call(send)
+
+    assert spacing.interval == 3.0
+
+
+async def test_adaptive_pace_reacts_to_flood_retried_inside_client():
+    time = Clock()
+    spacing = Pace(
+        0.5,
+        free=0,
+        min_interval=0.25,
+        max_interval=6.0,
+        sleep=time.sleep,
+        clock=time.clock,
+    )
+
+    async def retried_send():
+        pace.record_flood(3)
+        return "ok"
+
+    assert await spacing.call(retried_send) == "ok"
+    assert spacing.interval == 3.0
+    await spacing.wait()
+    assert time.sleeps == [3.0]

@@ -100,7 +100,11 @@ def read_methods() -> list[str]:
 def install_write_gate(client, account: str, *, write: bool) -> None:
     """Refuse writes unless `--write`; audit and space each allowed write."""
     inner = client._call
-    between_writes = pace.Pace(pace.SEND_INTERVAL_S)
+    between_writes = pace.Pace(
+        pace.SEND_INTERVAL_S,
+        min_interval=pace.SEND_MIN_INTERVAL_S,
+        max_interval=pace.SEND_MAX_INTERVAL_S,
+    )
 
     async def gated(sender, request, *args, **kwargs):
         requests = request if isinstance(request, list) else [request]

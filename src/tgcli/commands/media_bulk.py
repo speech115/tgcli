@@ -76,7 +76,11 @@ async def download_media_bulk(
     failed = []
     skipped = []
     hard_error = None
-    between_files = pace.Pace(pace.MEDIA_INTERVAL_S)
+    between_files = pace.Pace(
+        pace.MEDIA_INTERVAL_S,
+        min_interval=pace.MEDIA_MIN_INTERVAL_S,
+        max_interval=pace.MEDIA_MAX_INTERVAL_S,
+    )
     async for source, target, resolve_error in _iter_bulk_candidates(
         tg,
         entity,

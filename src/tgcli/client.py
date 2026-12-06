@@ -68,6 +68,7 @@ class Client(TelegramClient):
                     flood_sleep_threshold=flood_sleep_threshold,
                 )
             except FLOOD_ERRORS as flood:
+                pace.record_flood(max(int(flood.seconds), 1))
                 self._record_long_flood(cids, flood)
                 raise
         threshold = (
@@ -85,6 +86,7 @@ class Client(TelegramClient):
                 )
             except FLOOD_ERRORS as flood:
                 wait = max(int(flood.seconds), 1)
+                pace.record_flood(wait)
                 left = pace.remaining()
                 if (
                     attempt >= pace.FLOOD_MAX_RETRIES
