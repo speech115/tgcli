@@ -340,3 +340,59 @@ def test_archive_search_runs_readonly(config_env, monkeypatch, capsys):
     assert main(["--readonly", "--json", "archive", "search", "елка"]) == 0
     [hit] = json.loads(capsys.readouterr().out)["hits"]
     assert (hit["peer_id"], hit["message_id"]) == (7, 1)
+
+
+def test_backfill_takeout_uses_takeout_session_and_zero_wait_time(
+    config_env, monkeypatch, capsys
+):
+    from types import SimpleNamespace
+
+    from tgcli.commands import export as export_mod
+
+    user = archive_user()
+    messages = [_msg(mid=2, text="two"), _msg(mid=1, text="one")]
+
+    class TakeoutClient(FakeClient):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.session = SimpleNamespace(takeout_id=None)
+            self.takeout_kwargs: list[dict] = []
+            self.takeout_wait_times: list[object] = []
+
+        def takeout(self, **kwargs):
+            parent = self
+            parent.takeout_kwargs.append(kwargs)
+
+            class _TakeoutScope:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *exc):
+                    return False
+
+                async def iter_messages(self, entity, **iter_kwargs):
+                    parent.takeout_wait_times.append(iter_kwargs.get("wait_time"))
+                    async for msg in parent.iter_messages(entity, **iter_kwargs):
+                        yield msg
+
+            return _TakeoutScope()
+
+    client = TakeoutClient(
+        me=archive_me(user_id=42),
+        entities={"@alice": user, 7: user},
+        messages=messages,
+    )
+    client._self_id = 42
+    make_session_fake(monkeypatch, client)
+
+    assert main(["archive", "init", "--json"]) == 0
+    capsys.readouterr()
+    assert (
+        main(["archive", "backfill", "@alice", "--limit", "10", "--takeout", "--json"])
+        == 0
+    )
+    data = json.loads(capsys.readouterr().out)
+    assert data["takeout"] is True
+    assert data["stored"] == 2
+    assert client.takeout_kwargs == [export_mod.TAKEOUT_MESSAGE_KWARGS]
+    assert client.takeout_wait_times == [0]

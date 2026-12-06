@@ -87,6 +87,11 @@ def add_to(sub, global_flags) -> None:
         type=int,
         help="private enumeration cap (default 20, hard cap 100)",
     )
+    backfill.add_argument(
+        "--takeout",
+        action="store_true",
+        help="use a Telegram takeout session for faster history paging",
+    )
     sync = commands.add_parser(
         "sync",
         help="Apply new Telegram updates to the archive",

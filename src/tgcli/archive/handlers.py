@@ -87,6 +87,7 @@ async def backfill(tg, args, account) -> dict:
         limit=args.limit,
         private=bool(getattr(args, "private", False)),
         max_dialogs=args.max_dialogs,
+        takeout=bool(getattr(args, "takeout", False)),
         should_stop=pace.exhausted,
     )
 

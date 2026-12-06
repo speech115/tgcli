@@ -73,13 +73,16 @@ def _summary(
     return {"export": export}
 
 
-def _message_takeout(tg):
+def message_takeout(tg):
     takeout_id = tg.session.takeout_id
     if type(takeout_id) is int:
         return tg.takeout()
     if takeout_id is not None:
         tg.session.takeout_id = None
     return tg.takeout(**TAKEOUT_MESSAGE_KWARGS)
+
+
+_message_takeout = message_takeout
 
 
 def _resume_after_id(destination: Path) -> int:

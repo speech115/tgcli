@@ -188,11 +188,14 @@ async def backfill(
     limit: int,
     private: bool = False,
     max_dialogs: int | None = None,
+    takeout: bool = False,
     config: Config | None = None,
     should_stop=None,
 ) -> dict:
     """Arguments arrive normalized by `archive/preflight.py`."""
+    from tgcli import pace
     from tgcli.archive import backfill as backfill_mod, sync as sync_mod
+    from tgcli.commands import export as export_mod
 
     me = await tg.get_me()
     path = db_path(alias, config)
@@ -201,34 +204,47 @@ async def backfill(
         try:
             store_mod.require_bound_user(conn, int(me.id), alias)
             data: dict[str, Any]
-            if private:
-                assert max_dialogs is not None
-                data = await backfill_mod.backfill_private(
-                    tg,
-                    conn,
-                    limit=limit,
-                    max_dialogs=max_dialogs,
-                    account_user_id=int(me.id),
-                )
-            else:
+
+            async def _run_history(history_tg, page_wait: float) -> dict[str, Any]:
+                if private:
+                    assert max_dialogs is not None
+                    return await backfill_mod.backfill_private(
+                        tg,
+                        conn,
+                        limit=limit,
+                        max_dialogs=max_dialogs,
+                        account_user_id=int(me.id),
+                        history_tg=history_tg,
+                        page_wait=page_wait,
+                    )
                 dialogs, stop_reason = await backfill_mod.backfill_dialogs(
                     tg,
                     conn,
                     chats,
                     limit=limit,
                     account_user_id=int(me.id),
+                    history_tg=history_tg,
+                    page_wait=page_wait,
                 )
-                data = {
+                result: dict[str, Any] = {
                     "mode": "chats",
                     "limit": limit,
                     "dialogs": dialogs,
                     "stored": sum(item["stored"] for item in dialogs),
                 }
                 if stop_reason is not None:
-                    data["stop_reason"] = stop_reason
-                    data["deferred"] = len(chats) - len(dialogs)
+                    result["stop_reason"] = stop_reason
+                    result["deferred"] = len(chats) - len(dialogs)
                     resume = chats[len(dialogs)] if len(dialogs) < len(chats) else None
-                    data["resume"] = resume
+                    result["resume"] = resume
+                return result
+
+            if takeout:
+                async with export_mod.message_takeout(tg) as history_client:
+                    data = await _run_history(history_client, 0)
+                data["takeout"] = True
+            else:
+                data = await _run_history(tg, pace.PAGE_WAIT_S)
             data["media"] = await sync_mod.fetch_media(
                 tg,
                 conn,

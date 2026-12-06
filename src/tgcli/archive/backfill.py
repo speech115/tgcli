@@ -66,6 +66,8 @@ async def backfill_dialogs(
     limit: int,
     account_user_id: int,
     entities: list[Any] | None = None,
+    history_tg=None,
+    page_wait: float = pace.PAGE_WAIT_S,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Fetch up to ``limit`` recent messages per chat; resume older pages.
 
@@ -76,12 +78,21 @@ async def backfill_dialogs(
     already-fetched entity, so its ref is never resolved again.
     """
     results: list[dict[str, Any]] = []
-    between_dialogs = pace.Pace(pace.PAGE_WAIT_S)
+    between_dialogs = (
+        pace.Pace(
+            pace.PAGE_WAIT_S,
+            min_interval=pace.SEND_MIN_INTERVAL_S,
+            max_interval=pace.SEND_MAX_INTERVAL_S,
+        )
+        if page_wait > 0
+        else None
+    )
     known = entities if entities is not None else [None] * len(chats)
     for chat, entity in zip(chats, known, strict=True):
         if pace.exhausted():
             return results, "wall_clock_cap"
-        await between_dialogs.wait()
+        if between_dialogs is not None:
+            await between_dialogs.wait()
         results.append(
             await backfill_one(
                 tg,
@@ -90,6 +101,8 @@ async def backfill_dialogs(
                 limit=limit,
                 account_user_id=account_user_id,
                 entity=entity,
+                history_tg=history_tg,
+                page_wait=page_wait,
             )
         )
     return results, None
@@ -123,6 +136,8 @@ async def backfill_one(
     limit: int,
     account_user_id: int,
     entity=None,
+    history_tg=None,
+    page_wait: float = pace.PAGE_WAIT_S,
 ) -> dict[str, Any]:
     peer: int | None = None
     kind: str | None = None
@@ -162,8 +177,9 @@ async def backfill_one(
         peer = scope_mod.peer_id(entity)
         state = store_mod.get_sync_state(conn, peer)
         offset_id = int(state["oldest_id"]) if state and state.get("oldest_id") else 0
-        async for message in tg.iter_messages(
-            entity, limit=limit, offset_id=offset_id, wait_time=pace.PAGE_WAIT_S
+        reader = history_tg if history_tg is not None else tg
+        async for message in reader.iter_messages(
+            entity, limit=limit, offset_id=offset_id, wait_time=page_wait
         ):
             batch.append(message_to_dict(message, entity))
             if len(batch) >= 100:
@@ -261,6 +277,8 @@ async def backfill_private(
     limit: int,
     max_dialogs: int,
     account_user_id: int,
+    history_tg=None,
+    page_wait: float = pace.PAGE_WAIT_S,
 ) -> dict[str, Any]:
     refs, skipped, entities = await enumerate_private_dialogs(
         tg, conn, max_dialogs=max_dialogs
@@ -281,6 +299,8 @@ async def backfill_private(
         limit=limit,
         account_user_id=account_user_id,
         entities=entities,
+        history_tg=history_tg,
+        page_wait=page_wait,
     )
     data: dict[str, Any] = {
         "mode": "private",
