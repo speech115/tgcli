@@ -18,6 +18,8 @@ from telethon.tl import functions, types
 from tgcli import confirm, pace, safety
 from tgcli.clone import (
     attribution,
+    capabilities as capabilities_mod,
+    fidelity,
     journal,
     quote_fallback,
     reforward,
@@ -29,7 +31,8 @@ from tgcli.clone import (
 from tgcli.clone.legs import AnyLeg
 from tgcli.errors import PolicyError
 from tgcli.output import note
-from tgcli.tg_errors import TRANSIENT_ERRORS
+from tgcli.tg_errors import NOT_REFUSALS, TRANSIENT_ERRORS
+from tgcli.transfer import media_byte_size
 
 
 class RunPace:
@@ -62,6 +65,11 @@ class SendRun:
     author_cache: dict = field(default_factory=dict)
     reforward_cache: dict | None = field(default_factory=dict)
     poll_votes: list = field(default_factory=list)
+    mention_cache: dict[int, Any] = field(default_factory=dict)
+    capabilities: capabilities_mod.AccountCapabilities = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.capabilities = capabilities_mod.load_or_default(self.me)
 
     def audit(self, action: str, source_ids, **extra) -> None:
         safety.append_audit(
@@ -102,6 +110,7 @@ async def reupload_batch(
     author,
     plan,
     *,
+    source=None,
     by_reference=False,
     overflow,
 ):
@@ -128,41 +137,54 @@ async def reupload_batch(
                 f"warning: clone media by reference refused ({exc}); reuploading "
                 f"source message(s) {source_ids}"
             )
-    cache = reupload.ensure_cache_dir(run.clone_state)
+    transfer_messages = [message for message in messages if _needs_transfer(message)]
+    for message in transfer_messages:
+        size = media_byte_size(message)
+        if size is not None and size > run.capabilities.max_file_bytes:
+            raise PolicyError(
+                f"clone source message {message.id} media ({size} bytes) exceeds "
+                f"account upload limit ({run.capabilities.max_file_bytes} bytes)"
+            )
     downloads: dict[int, Any] = {}
-    media_messages = [message for message in messages if _has_media(message)]
+    if transfer_messages:
+        cache = reupload.ensure_cache_dir(run.clone_state)
 
-    async def fetch_one(message, semaphore: asyncio.Semaphore | None = None) -> None:
-        if (cached := reupload.cached_download(message, cache)) is not None:
-            downloads[message.id] = cached
-            return
-        if semaphore is None:
-            await run.paces.media.wait()
-            downloads[message.id] = await reupload.download_for_reupload(
-                tg, message, cache, run.progress
-            )
-            return
-        async with semaphore:
-            await run.paces.media.wait()
-            downloads[message.id] = await reupload.download_for_reupload(
-                tg, message, cache, run.progress
-            )
+        async def fetch_one(
+            message, semaphore: asyncio.Semaphore | None = None
+        ) -> None:
+            if (cached := reupload.cached_download(message, cache)) is not None:
+                downloads[message.id] = cached
+                return
+            if semaphore is None:
+                await run.paces.media.wait()
+                downloads[message.id] = await reupload.download_for_reupload(
+                    tg, message, cache, run.progress, source=source
+                )
+                return
+            async with semaphore:
+                await run.paces.media.wait()
+                downloads[message.id] = await reupload.download_for_reupload(
+                    tg, message, cache, run.progress, source=source
+                )
 
-    if len(media_messages) <= 1:
-        for message in media_messages:
-            await fetch_one(message)
-    else:
-        semaphore = asyncio.Semaphore(ALBUM_MEDIA_CONCURRENCY)
-        try:
-            async with asyncio.TaskGroup() as group:
-                for message in media_messages:
-                    group.create_task(fetch_one(message, semaphore))
-        except ExceptionGroup as eg:
-            raise eg.exceptions[0] from eg
+        if len(transfer_messages) <= 1:
+            for message in transfer_messages:
+                await fetch_one(message)
+        else:
+            semaphore = asyncio.Semaphore(ALBUM_MEDIA_CONCURRENCY)
+            try:
+                async with asyncio.TaskGroup() as group:
+                    for message in transfer_messages:
+                        group.create_task(fetch_one(message, semaphore))
+            except ExceptionGroup as eg:
+                raise eg.exceptions[0] from eg
     if not by_reference:
         run.audit("clone-sync-reupload", source_ids)
 
     async def uploaded(message, album):
+        inline = fidelity.inline_input_media(getattr(message, "media", None))
+        if inline is not None:
+            return inline
         media = await reupload.uploaded_media(
             tg, message, downloads[message.id], run.progress
         )
@@ -189,13 +211,70 @@ async def reupload_batch(
     )
 
 
+def _needs_transfer(message) -> bool:
+    media = getattr(message, "media", None)
+    return fidelity.media_policy(media) == fidelity.MediaPolicy.NATIVE_UPLOAD
+
+
 def _has_media(message) -> bool:
     media = getattr(message, "media", None)
-    return media is not None and not isinstance(media, types.MessageMediaWebPage)
+    return _needs_transfer(message) or fidelity.inline_input_media(media) is not None
 
 
 async def _referenced(message):
+    inline = fidelity.inline_input_media(getattr(message, "media", None))
+    if inline is not None:
+        return inline
     return telethon_utils.get_input_media(message.media)
+
+
+async def _resolve_mention_user(run: SendRun, user_id: int):
+    if user_id in run.mention_cache:
+        return run.mention_cache[user_id]
+    if getattr(run.me, "id", None) == user_id:
+        resolved = types.InputUserSelf()
+        run.mention_cache[user_id] = resolved
+        return resolved
+    try:
+        peer = await run.tg.get_input_entity(types.PeerUser(user_id))
+    except NOT_REFUSALS:
+        raise
+    except Exception:
+        peer = None
+    if isinstance(peer, types.InputPeerSelf):
+        resolved = types.InputUserSelf()
+    elif isinstance(peer, types.InputPeerUser):
+        resolved = types.InputUser(user_id=peer.user_id, access_hash=peer.access_hash)
+    elif isinstance(peer, (types.InputUser, types.InputUserSelf)):
+        resolved = peer
+    else:
+        resolved = None
+    run.mention_cache[user_id] = resolved
+    return resolved
+
+
+async def _prepare_entities(run: SendRun, entities):
+    """Convert mention entities to InputMessageEntityMentionName; drop server-only."""
+    if not entities:
+        return entities
+    prepared = []
+    for entity in entities:
+        policy = fidelity.ENTITY_POLICY.get(type(entity), fidelity.EntityPolicy.NATIVE)
+        if policy == fidelity.EntityPolicy.SERVER_ONLY:
+            continue
+        if isinstance(entity, types.MessageEntityMentionName):
+            input_user = await _resolve_mention_user(run, entity.user_id)
+            if input_user is not None:
+                prepared.append(
+                    types.InputMessageEntityMentionName(
+                        offset=entity.offset,
+                        length=entity.length,
+                        user_id=input_user,
+                    )
+                )
+            continue
+        prepared.append(entity)
+    return prepared or None
 
 
 async def _send(
@@ -217,6 +296,9 @@ async def _send(
         message = messages[0]
         media = getattr(message, "media", None)
         text, entities = _body_text(message, author, plan)
+        entities = await _prepare_entities(run, entities)
+        invert_media = True if getattr(message, "invert_media", False) else None
+        effect = getattr(message, "effect", None)
         if not _has_media(message):
             request = functions.messages.SendMessageRequest(
                 peer=destination,
@@ -224,17 +306,21 @@ async def _send(
                 random_id=random_ids[0],
                 reply_to=reply_to,
                 entities=entities,
-                no_webpage=media is None,
+                no_webpage=not isinstance(media, types.MessageMediaWebPage),
+                invert_media=invert_media,
+                effect=effect,
             )
-        else:
-            request = functions.messages.SendMediaRequest(
-                peer=destination,
-                message=text,
-                random_id=random_ids[0],
-                reply_to=reply_to,
-                entities=entities,
-                media=await media_for(message, False),
-            )
+            return await _send_fitting_text(run, request, message, overflow)
+        request = functions.messages.SendMediaRequest(
+            peer=destination,
+            message=text,
+            random_id=random_ids[0],
+            reply_to=reply_to,
+            entities=entities,
+            media=await media_for(message, False),
+            invert_media=invert_media,
+            effect=effect,
+        )
         return await _send_fitting_captions(run, request, messages, overflow)
     for message in messages:
         if not _has_media(message):
@@ -245,6 +331,7 @@ async def _send(
 
         async def build_item(index: int, message, random_id: int) -> None:
             text, entities = _body_text(message, author if index == 0 else None, plan)
+            entities = await _prepare_entities(run, entities)
             async with semaphore:
                 media = await media_for(message, True)
             prepared[index] = types.InputSingleMedia(
@@ -269,6 +356,7 @@ async def _send(
             zip(messages, random_ids, strict=True)
         ):
             text, entities = _body_text(message, author if index == 0 else None, plan)
+            entities = await _prepare_entities(run, entities)
             multi_media.append(
                 types.InputSingleMedia(
                     media=await media_for(message, True),
@@ -277,47 +365,108 @@ async def _send(
                     entities=entities,
                 )
             )
+    invert_media = (
+        True if any(getattr(m, "invert_media", False) for m in messages) else None
+    )
+    effect = getattr(messages[0], "effect", None)
     request = functions.messages.SendMultiMediaRequest(
-        peer=destination, multi_media=multi_media, reply_to=reply_to
+        peer=destination,
+        multi_media=multi_media,
+        reply_to=reply_to,
+        invert_media=invert_media,
+        effect=effect,
     )
     return await _send_fitting_captions(run, request, messages, overflow)
 
 
-CAPTION_LIMIT = 1024
+CAPTION_LIMIT = capabilities_mod.DEFAULT_CAPTION_LIMIT
+MESSAGE_LIMIT = capabilities_mod.DEFAULT_MESSAGE_LIMIT
+
+
+async def _send_fitting_text(
+    run: SendRun,
+    request: functions.messages.SendMessageRequest,
+    message,
+    overflow,
+):
+    """Send text ``request``; on MESSAGE_TOO_LONG split at account text limit."""
+    limit = run.capabilities.message_limit
+    try:
+        return await _send_without_unavailable_emoji(run, request, [message])
+    except telethon_errors.MessageTooLongError:
+        body_len = attribution.utf16_len(request.message or "")
+        if body_len <= limit and limit > MESSAGE_LIMIT:
+            limit = MESSAGE_LIMIT
+        if body_len <= limit:
+            raise
+    run.audit("clone-sync-text-fallback", [message.id])
+    request.message, request.entities, rest, rest_entities = split_caption(
+        request.message, request.entities, limit=limit
+    )
+    try:
+        response = await _send_without_unavailable_emoji(run, request, [message])
+    except telethon_errors.MessageTooLongError:
+        if limit <= MESSAGE_LIMIT:
+            raise
+        combined_text = request.message + ("\n" + rest if rest else "")
+        combined_entities = request.entities
+        if rest and rest_entities:
+            shift = attribution.utf16_len(request.message + "\n")
+            shifted = []
+            for ent in rest_entities:
+                moved = copy.copy(ent)
+                moved.offset += shift
+                shifted.append(moved)
+            combined_entities = [*(combined_entities or ()), *shifted]
+        request.message, request.entities, rest, rest_entities = split_caption(
+            combined_text, combined_entities, limit=MESSAGE_LIMIT
+        )
+        response = await _send_without_unavailable_emoji(run, request, [message])
+    if rest:
+        overflow.append((message, rest, rest_entities, limit))
+    return response
 
 
 async def _send_fitting_captions(run: SendRun, request, messages, overflow):
     """Send ``request``; on MEDIA_CAPTION_TOO_LONG split every caption past
-    ``CAPTION_LIMIT``, keep the head as the caption, retry once, and append
-    ``(message, rest, entities)`` to ``overflow`` for the caller to send once
-    the batch's mapping is saved. A refusal with no caption past the limit
-    stands."""
+    the account's caption limit, keep the head as the caption, retry once, and
+    append ``(message, rest, entities, limit)`` to ``overflow``."""
     bodies = getattr(request, "multi_media", None) or [request]
+    limit = run.capabilities.caption_limit
     try:
         return await _send_without_unavailable_emoji(run, request, messages)
     except telethon_errors.MediaCaptionTooLongError:
         long_ones = [
             (message, body)
             for message, body in zip(messages, bodies, strict=True)
-            if attribution.utf16_len(body.message or "") > CAPTION_LIMIT
+            if attribution.utf16_len(body.message or "") > limit
         ]
+        if not long_ones and limit > CAPTION_LIMIT:
+            limit = CAPTION_LIMIT
+            long_ones = [
+                (message, body)
+                for message, body in zip(messages, bodies, strict=True)
+                if attribution.utf16_len(body.message or "") > limit
+            ]
         if not long_ones:
             raise
     run.audit("clone-sync-caption-fallback", [message.id for message, _ in long_ones])
     rests = []
     for message, body in long_ones:
         body.message, body.entities, rest, rest_entities = split_caption(
-            body.message, body.entities
+            body.message, body.entities, limit=limit
         )
         if rest:
-            rests.append((message, rest, rest_entities))
+            rests.append((message, rest, rest_entities, limit))
     response = await _send_without_unavailable_emoji(run, request, messages)
     overflow.extend(rests)
     return response
 
 
-def split_caption(text: str, entities) -> tuple[str, list | None, str, list | None]:
-    """``text``, longer than ``CAPTION_LIMIT``, split into a head that fits it
+def split_caption(
+    text: str, entities, *, limit: int = CAPTION_LIMIT
+) -> tuple[str, list | None, str, list | None]:
+    """``text``, longer than ``limit``, split into a head that fits it
     and the rest, each with the entities inside it, offsets rebased.
 
     The head ends at the last line break in its second half, else the last
@@ -328,7 +477,7 @@ def split_caption(text: str, entities) -> tuple[str, list | None, str, list | No
     units = 0
     for char in text:
         width = attribution.utf16_len(char)
-        if units + width > CAPTION_LIMIT:
+        if units + width > limit:
             break
         units += width
         end += 1
@@ -363,50 +512,82 @@ def split_caption(text: str, entities) -> tuple[str, list | None, str, list | No
 async def send_caption_rests(
     run: SendRun, destination, leg: AnyLeg, overflow, destination_of, threaded
 ):
-    """Send each caption's rest right after its post, as a reply to it when
-    the batch sits in a thread or topic so the rest stays there too. Each rest
-    is saved as the clone's own message, so the next run's tail guard knows it."""
+    """Send each overflow continuation right after its post, splitting further
+    if a continuation still exceeds the account's message text limit."""
     if not overflow:
         return
-    run.audit("clone-sync-caption-rest", [message.id for message, _, _ in overflow])
-    for message, rest, entities in overflow:
+    run.audit("clone-sync-caption-rest", [item[0].id for item in overflow])
+    text_limit = run.capabilities.message_limit
+    for item in overflow:
+        message, remaining, remaining_entities = item[0], item[1], item[2]
+        origin_limit = item[3] if len(item) > 3 else CAPTION_LIMIT
         destination_id = destination_of[message.id]
-        random_id = confirm.random_id()
-        request = functions.messages.SendMessageRequest(
-            peer=destination,
-            message=rest,
-            random_id=random_id,
-            reply_to=types.InputReplyToMessage(reply_to_msg_id=destination_id)
-            if threaded
-            else None,
-            no_webpage=True,
-            entities=entities,
-        )
-        journal.begin(run.clone_state, leg, "rest", [message.id])
-        try:
-            response = await _send_without_unavailable_emoji(run, request, [message])
-        except Exception:
+        while remaining:
+            chunk = remaining
+            chunk_entities = remaining_entities
+            next_remaining = ""
+            next_entities = None
+            if attribution.utf16_len(chunk) > text_limit:
+                chunk, chunk_entities, next_remaining, next_entities = split_caption(
+                    chunk, chunk_entities, limit=text_limit
+                )
+            random_id = confirm.random_id()
+            request = functions.messages.SendMessageRequest(
+                peer=destination,
+                message=chunk,
+                random_id=random_id,
+                reply_to=types.InputReplyToMessage(reply_to_msg_id=destination_id)
+                if threaded
+                else None,
+                no_webpage=True,
+                entities=chunk_entities,
+            )
+            journal.begin(run.clone_state, leg, "rest", [message.id])
+            try:
+                response = await _send_without_unavailable_emoji(
+                    run, request, [message]
+                )
+            except telethon_errors.MessageTooLongError:
+                if attribution.utf16_len(chunk) <= MESSAGE_LIMIT:
+                    note(
+                        f"warning: clone source message {message.id}: caption past "
+                        f"{origin_limit} characters was split and its rest was not "
+                        f"sent; the post is message {destination_id}"
+                    )
+                    raise
+                text_limit = MESSAGE_LIMIT
+                chunk, chunk_entities, next_remaining, next_entities = split_caption(
+                    remaining, remaining_entities, limit=MESSAGE_LIMIT
+                )
+                request.message = chunk
+                request.entities = chunk_entities
+                response = await _send_without_unavailable_emoji(
+                    run, request, [message]
+                )
+            except Exception:
+                note(
+                    f"warning: clone source message {message.id}: caption past "
+                    f"{origin_limit} characters was split and its rest was not sent; "
+                    f"the post is message {destination_id}"
+                )
+                raise
+            [rest_id] = _settle(
+                run,
+                leg,
+                response,
+                [random_id],
+                "the caption rest",
+                lambda ids, source_id=message.id: leg.record_raw_caption_rest(
+                    source_id, ids[0]
+                ),
+            )
             note(
                 f"warning: clone source message {message.id}: caption past "
-                f"{CAPTION_LIMIT} characters was split and its rest was not sent; "
-                f"the post is message {destination_id}"
+                f"{origin_limit} characters (longer needs Premium) continues in "
+                f"message {rest_id}"
             )
-            raise
-        [rest_id] = _settle(
-            run,
-            leg,
-            response,
-            [random_id],
-            "the caption rest",
-            lambda ids, source_id=message.id: leg.record_raw_caption_rest(
-                source_id, ids[0]
-            ),
-        )
-        note(
-            f"warning: clone source message {message.id}: caption past "
-            f"{CAPTION_LIMIT} characters (longer needs Premium) continues in "
-            f"message {rest_id}"
-        )
+            remaining = next_remaining
+            remaining_entities = next_entities
 
 
 async def _send_without_unavailable_emoji(run: SendRun, request, messages):
@@ -557,8 +738,9 @@ async def forward_batch(
         text, entities = quote_fallback.apply_to_text(
             rendered_text, rendered_entities, author, plan
         )
+        entities = await _prepare_entities(run, entities)
         run.audit("clone-sync-snapshot", source_ids)
-        response = await _send_without_unavailable_emoji(
+        response = await _send_fitting_text(
             run,
             functions.messages.SendMessageRequest(
                 peer=destination,
@@ -568,7 +750,8 @@ async def forward_batch(
                 no_webpage=True,
                 entities=entities,
             ),
-            messages,
+            messages[0],
+            overflow,
         )
     elif plan.mode == "forwarded":
         run.audit("clone-sync-forward", source_ids)
@@ -590,6 +773,7 @@ async def forward_batch(
             reply_to,
             author,
             plan,
+            source=source,
             by_reference=not getattr(source, "noforwards", False)
             and not any(getattr(m, "noforwards", False) for m in messages),
             overflow=overflow,

@@ -225,6 +225,18 @@ async def render(
                 }
         text, entities = _poll_snapshot(working, chosen_option=chosen)
         return text, entities, marker
+    if isinstance(media, types.MessageMediaToDo):
+        return _todo_snapshot(media), [], None
+    if isinstance(media, types.MessageMediaGiveaway):
+        return _giveaway_snapshot(media), [], None
+    if isinstance(media, types.MessageMediaGiveawayResults):
+        return _giveaway_results_snapshot(media), [], None
+    if isinstance(media, types.MessageMediaPaidMedia):
+        return (
+            _paid_media_snapshot(media, getattr(message, "message", None) or ""),
+            [],
+            None,
+        )
     assert isinstance(media, types.MessageMediaStory), (
         "render() requires fidelity.supports()"
     )
@@ -254,3 +266,60 @@ async def render(
         else []
     )
     return text, entities, None
+
+
+def _todo_snapshot(media: types.MessageMediaToDo) -> str:
+    todo = getattr(media, "todo", None)
+    title = getattr(getattr(todo, "title", None), "text", None) or "Чеклист"
+    completed = {
+        getattr(item, "id", None)
+        for item in (getattr(media, "completions", None) or ())
+    }
+    lines = [f"☑️ {title}"]
+    for item in getattr(todo, "list", None) or ():
+        mark = "[x]" if getattr(item, "id", None) in completed else "[ ]"
+        label = getattr(getattr(item, "title", None), "text", None) or ""
+        lines.append(f"{mark} {label}".rstrip())
+    return "\n".join(lines)
+
+
+def _giveaway_snapshot(media: types.MessageMediaGiveaway) -> str:
+    quantity = getattr(media, "quantity", 0) or 0
+    months = getattr(media, "months", None)
+    stars = getattr(media, "stars", None)
+    until = getattr(media, "until_date", None)
+    prize_desc = getattr(media, "prize_description", None)
+    parts = ["🎁 Розыгрыш"]
+    if quantity:
+        parts.append(f"Победителей: {quantity}")
+    if months:
+        parts.append(f"Telegram Premium: {months} мес.")
+    if stars:
+        parts.append(f"Звёзд: {stars}")
+    if prize_desc:
+        parts.append(f"Приз: {prize_desc}")
+    if until is not None:
+        parts.append(f"До: {until}")
+    return "\n".join(parts)
+
+
+def _giveaway_results_snapshot(media: types.MessageMediaGiveawayResults) -> str:
+    winners = getattr(media, "winners_count", 0) or 0
+    unclaimed = getattr(media, "unclaimed_count", 0) or 0
+    months = getattr(media, "months", None)
+    stars = getattr(media, "stars", None)
+    parts = ["🏆 Итоги розыгрыша", f"Победителей: {winners}"]
+    if unclaimed:
+        parts.append(f"Невостребовано: {unclaimed}")
+    if months:
+        parts.append(f"Telegram Premium: {months} мес.")
+    if stars:
+        parts.append(f"Звёзд: {stars}")
+    return "\n".join(parts)
+
+
+def _paid_media_snapshot(media: types.MessageMediaPaidMedia, caption: str) -> str:
+    stars = getattr(media, "stars_amount", 0) or 0
+    items = len(getattr(media, "extended_media", None) or ())
+    head = f"⭐ Платный контент ({stars} ★, медиа: {items})"
+    return f"{head}\n\n{caption}" if caption else head
