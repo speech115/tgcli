@@ -44,6 +44,7 @@ from telethon.tl import types
 from tgcli import (
     cli,
     env as env_mod,
+    events as events_mod,
     keep as keep_mod,
     loop,
     output,
@@ -625,10 +626,12 @@ class Listener:
         *,
         clone_sync: bool = False,
         auto_transcribe: bool = True,
+        event_bus: events_mod.EventBus | None = None,
     ):
         self.alias, self.prefix = alias, prefix
         self.clone_sync = clone_sync
         self.auto_transcribe = auto_transcribe
+        self.event_bus = event_bus
         self.channels: frozenset[int] = frozenset()
         self.cloned_peers: frozenset[int] = frozenset()
         self.user_id: int | None = None
@@ -690,6 +693,13 @@ class Listener:
                 with self.guard:
                     self.clone_dirty = True
                     self.clone_last = now
+        if self.event_bus is not None:
+            normalized = events_mod.normalize_update(self.alias, update)
+            if normalized is not None:
+                stored = await asyncio.to_thread(
+                    self.event_bus.store.append, normalized
+                )
+                self.event_bus.publish(stored)
 
     def due(self, now: float) -> bool:
         if (
@@ -804,6 +814,7 @@ def listen(
     *,
     clone_sync: bool = False,
     shared_parser: argparse.ArgumentParser | None = None,
+    event_bus: events_mod.EventBus | None = None,
     shutdown_event: threading.Event | None = None,
 ) -> int:
     """Hold the session for good and keep its archive current (ADR-0134).
@@ -815,7 +826,9 @@ def listen(
     account = resolve_account(load_config(), alias)
     name = keep_mod.key(account.session, role)
     prefix = ["--account", account.alias, *(["--session-role", role] if role else [])]
-    listener = Listener(account.alias, prefix, clone_sync=clone_sync)
+    listener = Listener(
+        account.alias, prefix, clone_sync=clone_sync, event_bus=event_bus
+    )
     if safety.readonly_env():
         output.note(
             "listen: TGCLI_READONLY blocks archive sync, a local write; "
@@ -878,41 +891,47 @@ def daemon(
         )
         loop_thread.start()
         workers: dict[str, threading.Thread] = {}
+        bus = events_mod.EventBus()
         try:
             with loop.running_on(event_loop), output.thread_local_streams():
-                while not stop.is_set() and keep_mod.fingerprint() == mark:
-                    try:
-                        config = load_config()
-                    except TgcliError as exc:
-                        output.note(f"daemon: config error: {exc}")
+                loop.run(bus.start_unix())
+                try:
+                    while not stop.is_set() and keep_mod.fingerprint() == mark:
+                        try:
+                            config = load_config()
+                        except TgcliError as exc:
+                            output.note(f"daemon: config error: {exc}")
+                            stop.wait(DAEMON_SCAN_SECONDS)
+                            continue
+                        for account in config.accounts.values():
+                            existing = workers.get(account.alias)
+                            if existing is not None and existing.is_alive():
+                                continue
+                            if not session.session_path(account, role).is_file():
+                                continue
+                            enable_clone = (
+                                clone_sync or account.alias in clone_sync_accounts
+                            )
+                            thread = threading.Thread(
+                                target=_run_daemon_account,
+                                args=(account.alias, role),
+                                kwargs={
+                                    "clone_sync": enable_clone,
+                                    "shared_parser": parser,
+                                    "event_bus": bus,
+                                    "shutdown_event": stop,
+                                },
+                                name=f"tg-daemon-{account.alias}",
+                                daemon=True,
+                            )
+                            workers[account.alias] = thread
+                            thread.start()
                         stop.wait(DAEMON_SCAN_SECONDS)
-                        continue
-                    for account in config.accounts.values():
-                        existing = workers.get(account.alias)
-                        if existing is not None and existing.is_alive():
-                            continue
-                        if not session.session_path(account, role).is_file():
-                            continue
-                        enable_clone = (
-                            clone_sync or account.alias in clone_sync_accounts
-                        )
-                        thread = threading.Thread(
-                            target=_run_daemon_account,
-                            args=(account.alias, role),
-                            kwargs={
-                                "clone_sync": enable_clone,
-                                "shared_parser": parser,
-                                "shutdown_event": stop,
-                            },
-                            name=f"tg-daemon-{account.alias}",
-                            daemon=True,
-                        )
-                        workers[account.alias] = thread
-                        thread.start()
-                    stop.wait(DAEMON_SCAN_SECONDS)
-                stop.set()
-                for thread in workers.values():
-                    thread.join(timeout=10)
+                    stop.set()
+                    for thread in workers.values():
+                        thread.join(timeout=10)
+                finally:
+                    loop.run(bus.close())
         finally:
             event_loop.call_soon_threadsafe(event_loop.stop)
             loop_thread.join(timeout=5)
@@ -925,6 +944,7 @@ def _run_daemon_account(
     *,
     clone_sync: bool,
     shared_parser: argparse.ArgumentParser,
+    event_bus: events_mod.EventBus,
     shutdown_event: threading.Event,
 ) -> None:
     try:
@@ -933,6 +953,7 @@ def _run_daemon_account(
             role,
             clone_sync=clone_sync,
             shared_parser=shared_parser,
+            event_bus=event_bus,
             shutdown_event=shutdown_event,
         )
     except Exception as exc:

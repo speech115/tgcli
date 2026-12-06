@@ -379,6 +379,96 @@ def build_parser() -> argparse.ArgumentParser:
         help="sync every clone of this account in one run",
     )
     p_clone_sync.add_argument("--limit", type=int)
+
+    p_events = sub.add_parser(
+        "events",
+        help="Read, forward, and stream real-time Telegram events from the daemon",
+        parents=[global_flags],
+    )
+    events_sub = p_events.add_subparsers(dest="events_command", required=True)
+
+    def _add_event_filters(subparser: argparse.ArgumentParser) -> None:
+        subparser.add_argument(
+            "--name",
+            dest="names",
+            action="append",
+            default=[],
+            help="event name filter (repeatable), e.g. telegram.message_new",
+        )
+        subparser.add_argument(
+            "--kind",
+            dest="kinds",
+            action="append",
+            default=[],
+            choices=["user", "group", "channel", "unknown"],
+            help="chat kind filter (repeatable)",
+        )
+        subparser.add_argument(
+            "--peer",
+            dest="peers",
+            action="append",
+            type=int,
+            default=[],
+            help="marked peer id filter (repeatable)",
+        )
+        subparser.add_argument(
+            "--incoming-only",
+            dest="incoming_only",
+            action="store_true",
+            help="drop outgoing messages sent by this account",
+        )
+
+    p_ev_tail = events_sub.add_parser(
+        "tail",
+        help="Read recent events or follow the live socket",
+        parents=[global_flags],
+    )
+    p_ev_tail.add_argument("--since", type=int, default=0)
+    p_ev_tail.add_argument("--limit", type=int, default=50)
+    p_ev_tail.add_argument("--follow", action="store_true")
+    _add_event_filters(p_ev_tail)
+
+    p_ev_hook = events_sub.add_parser(
+        "webhook",
+        help="Deliver events to an HTTP webhook with cursor tracking and DLQ",
+        parents=[global_flags],
+    )
+    p_ev_hook.add_argument("--url", required=True, help="HTTP(S) webhook URL")
+    p_ev_hook.add_argument("--consumer", help="stable cursor name for this consumer")
+    p_ev_hook.add_argument(
+        "--token-env",
+        dest="token_env",
+        help="env var holding a Bearer token (Grokbot / OpenClaw)",
+    )
+    p_ev_hook.add_argument(
+        "--secret-env",
+        dest="secret_env",
+        help="env var holding a Standard Webhooks signing secret (whsec_...)",
+    )
+    p_ev_hook.add_argument("--max-retries", dest="max_retries", type=int, default=3)
+    p_ev_hook.add_argument(
+        "--once",
+        action="store_true",
+        help="deliver currently pending events and exit",
+    )
+    _add_event_filters(p_ev_hook)
+
+    p_ev_dlq = events_sub.add_parser(
+        "dlq",
+        help="List or replay dead-lettered webhook events",
+        parents=[global_flags],
+    )
+    p_ev_dlq.add_argument("--consumer", help="filter to one consumer name")
+    p_ev_dlq.add_argument("--replay", action="store_true")
+    p_ev_dlq.add_argument("--token-env", dest="token_env")
+    p_ev_dlq.add_argument("--secret-env", dest="secret_env")
+
+    p_ev_chan = events_sub.add_parser(
+        "channel",
+        help="Run a stdio Claude Code Channels MCP server backed by events.sock",
+        parents=[global_flags],
+    )
+    _add_event_filters(p_ev_chan)
     return parser
 
 

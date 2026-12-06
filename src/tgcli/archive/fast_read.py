@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import sqlite3
 from contextlib import contextmanager
@@ -11,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from tgcli import keep as keep_mod, state_paths
+from tgcli import keep as keep_mod, safety, state_paths
 from tgcli.archive import (
     dialogs_cache as dialogs_cache_mod,
     search as archive_search_mod,
@@ -158,6 +157,7 @@ def try_read(
         if peer is None:
             return None
         peer_id = int(peer["peer_id"])
+        safety.enforce_peer_allowed(peer_id)
         more = bool(peer["more"])
         clauses = ["peer_id = ?"]
         params: list[Any] = [peer_id]
@@ -224,6 +224,7 @@ def try_search(
         if peer is None or bool(peer["more"]):
             return None
         peer_id = int(peer["peer_id"])
+        safety.enforce_peer_allowed(peer_id)
         cleaned = archive_search_mod.validate_query(query)
         fts_query, _ = archive_search_mod.build_match(cleaned)
         rows = conn.execute(
@@ -310,6 +311,7 @@ def try_dialogs(
                 "ORDER BY COALESCE(last_message_at, '') DESC, rank ASC LIMIT ?",
                 (limit + 1,),
             ).fetchall()
+        denied = safety.denied_peers(config.deny_chats if config else None)
         dialogs = [
             {
                 "id": int(row["peer_id"]),
@@ -320,12 +322,13 @@ def try_dialogs(
                 "mentions": int(row["mentions"]),
                 "last_message_at": row["last_message_at"],
             }
-            for row in rows[:limit]
+            for row in rows
+            if int(row["peer_id"]) not in denied
         ]
-        more = len(rows) > limit or (
+        more = len(dialogs) > limit or (
             kind is None and has_more and limit >= fetched_limit
         )
-        return {"dialogs": dialogs, "more": more, "source": "archive"}
+        return {"dialogs": dialogs[:limit], "more": more, "source": "archive"}
     except (sqlite3.Error, ValueError, KeyError):
         return None
     finally:
@@ -338,10 +341,12 @@ def try_command(
     """Attempt to answer `dialogs`, `read`, or `search` from a fresh local archive."""
     if getattr(args, "live", False):
         return None
+    from tgcli.errors import PolicyError
+
     command = getattr(args, "command", None)
     role = getattr(args, "session_role", None)
     listener_live = keep_mod.listener_alive(keep_mod.key(account.session, role))
-    with contextlib.suppress(Exception):
+    try:
         if command == "dialogs":
             return try_dialogs(
                 account.alias,
@@ -375,4 +380,8 @@ def try_command(
                 config=config,
                 listener_live=listener_live,
             )
+    except PolicyError:
+        raise
+    except Exception:
+        return None
     return None

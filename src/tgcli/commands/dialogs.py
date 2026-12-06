@@ -1,3 +1,6 @@
+from tgcli import safety
+
+
 def _kind(dialog) -> str:
     if dialog.is_group:
         return "group"
@@ -11,7 +14,10 @@ async def fetch_dialogs(
 ) -> dict:
     dialogs = []
     more = False
+    denied = safety.denied_peers()
     async for dialog in tg.iter_dialogs():
+        if dialog.id in denied:
+            continue
         mentions = (
             getattr(getattr(dialog, "dialog", None), "unread_mentions_count", 0) or 0
         )

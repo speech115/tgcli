@@ -26,6 +26,7 @@ class Config(NamedTuple):
     default_account: str | None
     accounts: dict[str, Account]
     archive_root: Path | None = None
+    deny_chats: frozenset[int] = frozenset()
 
 
 def validate_alias(alias: str) -> str:
@@ -130,11 +131,33 @@ def load_config(path: Path | None = None) -> Config:
             raise ConfigError(f"account {alias!r}: invalid value: {exc}") from exc
     _reject_colliding_sessions(accounts)
     archive_root = _parse_archive_root(raw.get("archive"))
+    deny_chats = _parse_deny_chats(raw.get("safety"))
     return Config(
         default_account=raw.get("default_account"),
         accounts=accounts,
         archive_root=archive_root,
+        deny_chats=deny_chats,
     )
+
+
+def _parse_deny_chats(raw_safety: object) -> frozenset[int]:
+    if raw_safety is None:
+        return frozenset()
+    if not isinstance(raw_safety, dict):
+        raise ConfigError("safety must be a [safety] table")
+    raw_denied = raw_safety.get("deny_chats")
+    if raw_denied is None:
+        return frozenset()
+    if not isinstance(raw_denied, list):
+        raise ConfigError("safety.deny_chats must be a list of integer peer ids")
+    denied: set[int] = set()
+    for item in raw_denied:
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise ConfigError(
+                f"safety.deny_chats entries must be integer peer ids, got {item!r}"
+            )
+        denied.add(item)
+    return frozenset(denied)
 
 
 def _parse_archive_root(raw_archive: object) -> Path | None:

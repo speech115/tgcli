@@ -30,6 +30,10 @@ LOCAL_READS = {
     "archive status",
     "clone status",
     "doctor",
+    "events channel",
+    "events dlq",
+    "events tail",
+    "events webhook",
     "status",
 }
 GATED_WRITES = {

@@ -28,6 +28,39 @@ def reset_audit_role(token: Token) -> None:
 _ON = frozenset({"1", "true", "yes", "on"})
 _OFF = frozenset({"", "0", "false", "no", "off"})
 
+SERVICE_PEER_IDS = frozenset({777000})
+
+
+def denied_peers(deny_chats: frozenset[int] | None = None) -> frozenset[int]:
+    """Peers blocked from reads, writes, and events (hard service block + config)."""
+    if deny_chats is not None:
+        return SERVICE_PEER_IDS | deny_chats
+    from tgcli.config import load_config
+
+    try:
+        configured = load_config().deny_chats
+    except ConfigError:
+        configured = frozenset()
+    return SERVICE_PEER_IDS | configured
+
+
+def is_peer_denied(
+    peer_id: int | None, *, deny_chats: frozenset[int] | None = None
+) -> bool:
+    if peer_id is None:
+        return False
+    if peer_id in SERVICE_PEER_IDS:
+        return True
+    return peer_id in denied_peers(deny_chats)
+
+
+def enforce_peer_allowed(
+    peer_id: int | None, *, deny_chats: frozenset[int] | None = None
+) -> None:
+    """Block access to Telegram service notifications (777000) and denied chats."""
+    if is_peer_denied(peer_id, deny_chats=deny_chats):
+        raise PolicyError(f"peer {peer_id} is blocked by safety policy")
+
 
 def env_flag(name: str) -> bool:
     """A kill-switch variable such as `TGCLI_READONLY`, read fail-closed.

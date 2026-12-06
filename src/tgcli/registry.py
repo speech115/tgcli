@@ -194,6 +194,30 @@ COMMANDS: dict[str, Command] = {
     ),
     "doctor": Command(kind="local-read", needs="config", run=_handler("doctor")),
     "status": Command(kind="local-read", needs="config", run=_handler("status")),
+    "events tail": Command(
+        kind="local-read",
+        needs="none",
+        run=_lazy("tgcli.commands.events", "tail"),
+        deadline=None,
+    ),
+    "events webhook": Command(
+        kind="local-read",
+        needs="none",
+        run=_lazy("tgcli.commands.events", "webhook"),
+        deadline=None,
+    ),
+    "events dlq": Command(
+        kind="local-read",
+        needs="none",
+        run=_lazy("tgcli.commands.events", "dlq"),
+    ),
+    "events channel": Command(
+        kind="local-read",
+        needs="none",
+        run=_lazy("tgcli.commands.events", "channel"),
+        deadline=None,
+        emit="none",
+    ),
     "setup": Command(
         kind="write",
         needs="none",
