@@ -7,7 +7,7 @@ import fcntl
 import platform
 import time
 from collections.abc import Generator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
@@ -183,7 +183,11 @@ def session_file_lock(
                 if now >= next_release:
                     if keep.release(session_file) and not quiet_until:
                         quiet_until = now + keep.RELEASE_QUIET_SECONDS
-                        deadline = max(deadline, now + keep.RELEASE_GRACE_SECONDS)
+                        grace = keep.RELEASE_GRACE_SECONDS
+                        rem = pace.remaining()
+                        if rem is not None:
+                            grace = min(grace, max(rem, 0.0))
+                        deadline = max(deadline, now + grace)
                     next_release = now + keep.RELEASE_RETRY_SECONDS
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -247,6 +251,7 @@ def _make_client(
 
 _held: dict[Path, TelegramClient] = {}
 _held_locks: dict[Path, asyncio.Lock] = {}
+_held_mutation_locks: dict[Path, asyncio.Lock] = {}
 
 
 @asynccontextmanager
@@ -265,11 +270,13 @@ async def hold(account: Account, *, role: str | None = None, updates: bool = Fal
     async with client(account, role=role, updates=updates) as tg:
         _held[path] = tg
         _held_locks[path] = asyncio.Lock()
+        _held_mutation_locks[path] = asyncio.Lock()
         try:
             yield tg
         finally:
             _held.pop(path, None)
             _held_locks.pop(path, None)
+            _held_mutation_locks.pop(path, None)
 
 
 def lock_free(session_file: Path) -> bool:
@@ -285,6 +292,7 @@ async def _reuse(
     *,
     mutation_safe: bool,
     connect_lock: asyncio.Lock | None = None,
+    mutation_lock: asyncio.Lock | None = None,
 ):
     from telethon import errors as telethon_errors
 
@@ -297,25 +305,31 @@ async def _reuse(
             await tg.connect()
     vars(tg).pop("_cached_me", None)
     call = vars(tg).get("_call")
-    retries, flood_sleep = tg._request_retries, tg.flood_sleep_threshold
-    if mutation_safe:
-        tg._request_retries = _NO_RESEND["request_retries"]
-        tg.flood_sleep_threshold = _NO_RESEND["flood_sleep_threshold"]
-    try:
-        yield tg
-    except telethon_errors.UnauthorizedError as exc:
-        raise ConfigError(
-            f"session {label!r} needs reauthentication; authorize it again"
-        ) from exc
-    finally:
+    async with (
+        mutation_lock
+        if (mutation_safe and mutation_lock is not None)
+        else nullcontext()
+    ):
+        retries, flood_sleep = tg._request_retries, tg.flood_sleep_threshold
         if mutation_safe:
-            tg._request_retries = retries
-            tg.flood_sleep_threshold = flood_sleep
-        if vars(tg).get("_call") is not call:
-            if call is None:
-                vars(tg).pop("_call", None)
-            else:
-                tg._call = call
+            tg._request_retries = _NO_RESEND["request_retries"]
+            tg.flood_sleep_threshold = _NO_RESEND["flood_sleep_threshold"]
+        try:
+            yield tg
+        except telethon_errors.UnauthorizedError as exc:
+            vars(tg).pop("_cached_me", None)
+            raise ConfigError(
+                f"session {label!r} needs reauthentication; authorize it again"
+            ) from exc
+        finally:
+            if mutation_safe:
+                tg._request_retries = retries
+                tg.flood_sleep_threshold = flood_sleep
+            if vars(tg).get("_call") is not call:
+                if call is None:
+                    vars(tg).pop("_call", None)
+                else:
+                    tg._call = call
 
 
 @asynccontextmanager
@@ -336,6 +350,7 @@ async def client(
             label,
             mutation_safe=mutation_safe,
             connect_lock=_held_locks.get(path),
+            mutation_lock=_held_mutation_locks.get(path),
         ) as tg:
             yield tg
         return
