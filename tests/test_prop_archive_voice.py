@@ -375,10 +375,13 @@ class VoiceNoteMachine(RuleBasedStateMachine):
         }
         assert len(set(chat.asked)) == len(chat.asked)
         assert set(chat.asked) <= candidates
+        from tgcli.archive import sync as sync_mod
+
         stopped = [
             mid for mid in chat.asked if chat.plan[mid] in (*RUN_FAILURES, "server")
         ]
-        assert stopped in ([], chat.asked[-1:])
+        tail = set(chat.asked[-sync_mod.ARCHIVE_MEDIA_CONCURRENCY :])
+        assert set(stopped) <= tail
         if not stopped:
             assert len(chat.asked) == min(max_media, len(candidates))
         downloaded, failed, skipped = [], [], []
@@ -394,9 +397,13 @@ class VoiceNoteMachine(RuleBasedStateMachine):
                 failed.append(mid)
             elif outcome == "busy":
                 skipped.append(mid)
-        run_failure = RUN_FAILURES.get(chat.plan[stopped[0]]) if stopped else None
-        if run_failure is not None:
-            assert code == run_failure[0]
+        run_failures = [
+            RUN_FAILURES[chat.plan[mid]]
+            for mid in stopped
+            if chat.plan[mid] in RUN_FAILURES
+        ]
+        if run_failures:
+            assert code in {entry[0] for entry in run_failures}
             assert data["error"]["code"] == ("FLOOD_WAIT" if code == 5 else "RUNTIME")
             return
         assert code == 0, data

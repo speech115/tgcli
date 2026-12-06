@@ -113,7 +113,7 @@ async def test_media_fetch_publishes_and_is_idempotent(tmp_path, monkeypatch):
         assert len(calls) == 1
         assert calls[0][0].message_id == 1
         assert calls[0][1] == "main"
-        assert calls[0][3] == 1
+        assert calls[0][3] == sync_module.CLONE_TRANSFER_PARALLEL
         assert store.transcript_row(conn, 7, 1)["media_path"] == "media/7/1.ogg"
         assert (account_dir / "media/7/1.ogg").read_bytes() == b"voice"
 

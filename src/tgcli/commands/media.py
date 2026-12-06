@@ -431,11 +431,13 @@ async def download_media(
     parallel: int = CLONE_TRANSFER_PARALLEL,
     progress=None,
     codec: str | None = None,
+    target: _DownloadTarget | None = None,
 ) -> dict:
     if parallel < 1:
         raise PolicyError("parallel media download count must be positive")
 
-    _, target = await resolve_message(tg, source, account_alias, codec=codec)
+    if target is None:
+        _, target = await resolve_message(tg, source, account_alias, codec=codec)
     with download_lock(source):
         return await _download_target(
             tg, source, target, output=output, parallel=parallel, progress=progress

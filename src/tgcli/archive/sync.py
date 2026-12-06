@@ -10,6 +10,7 @@ catch-up from it would skip the stretch it was meant to fill.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from collections.abc import Callable
@@ -32,10 +33,11 @@ from tgcli.errors import PolicyError, RateLimitError
 from tgcli.messages import message_to_dict
 from tgcli.output import note
 from tgcli.tg_errors import FLOOD_ERRORS, RUN_ABORTING_ERRORS
-from tgcli.transfer import DownloadBusyError
+from tgcli.transfer import CLONE_TRANSFER_PARALLEL, DownloadBusyError
 
 CATCHUP_LIMIT = 100
 _COMMIT_BATCH = 100
+ARCHIVE_MEDIA_CONCURRENCY = 3
 
 
 def _in_archive_scope(conn: sqlite3.Connection, peer_id: int, kind: str | None) -> bool:
@@ -330,10 +332,13 @@ async def fetch_media(
     skipped = 0
     failed: list[dict[str, Any]] = []
     rows = _media_candidates(conn, account_dir, limit)
-    between_files = pace.Pace(pace.MEDIA_INTERVAL_S)
-    for row in rows:
-        if should_stop is not None and should_stop():
-            break
+    between_files = pace.Pace(
+        pace.MEDIA_INTERVAL_S,
+        min_interval=pace.MEDIA_MIN_INTERVAL_S,
+        max_interval=pace.MEDIA_MAX_INTERVAL_S,
+    )
+
+    async def _download_row(row: sqlite3.Row):
         peer_id = int(row["peer_id"])
         message_id = int(row["message_id"])
         try:
@@ -351,16 +356,7 @@ async def fetch_media(
                 raise PolicyError("archive media path escapes the account store")
             destination = account_dir / relative_path
             if destination.exists():
-                with conn:
-                    media_mod.set_media_path(
-                        conn,
-                        peer_id,
-                        message_id,
-                        path=str(relative_path),
-                        media_kind=media_kind,
-                    )
-                skipped += 1
-                continue
+                return ("existing", peer_id, message_id, str(relative_path), media_kind)
             destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             await between_files.wait()
             await media_cmd.download_media(
@@ -370,45 +366,96 @@ async def fetch_media(
                 ),
                 account_alias,
                 output=str(destination),
-                parallel=1,
+                parallel=CLONE_TRANSFER_PARALLEL,
             )
             if not destination.is_file():
                 raise RuntimeError(
                     "media downloader returned without publishing a file"
                 )
-            with conn:
-                media_mod.set_media_path(
-                    conn,
-                    peer_id,
-                    message_id,
-                    path=str(relative_path),
-                    media_kind=media_kind,
-                )
-            downloaded += 1
+            return ("done", peer_id, message_id, str(relative_path), media_kind)
         except FLOOD_ERRORS as exc:
-            seconds = int(exc.seconds)
+            return ("flood", peer_id, message_id, int(exc.seconds), exc)
+        except DownloadBusyError:
+            return ("busy", peer_id, message_id, None, None)
+        except RUN_ABORTING_ERRORS as exc:
+            return ("abort", peer_id, message_id, exc, None)
+        except (telethon_errors.ServerError, telethon_errors.TimedOutError) as exc:
+            return ("transient", peer_id, message_id, exc, None)
+        except Exception as exc:
+            return ("failed", peer_id, message_id, f"{type(exc).__name__}:{exc}", None)
+
+    for offset in range(0, len(rows), ARCHIVE_MEDIA_CONCURRENCY):
+        if should_stop is not None and should_stop():
+            break
+        chunk = rows[offset : offset + ARCHIVE_MEDIA_CONCURRENCY]
+        if len(chunk) == 1:
+            outcomes = [await _download_row(chunk[0])]
+        else:
+            try:
+                async with asyncio.TaskGroup() as group:
+                    tasks = [group.create_task(_download_row(item)) for item in chunk]
+            except ExceptionGroup as eg:
+                raise eg.exceptions[0] from eg
+            outcomes = [task.result() for task in tasks]
+        stop_transient = False
+        flood_hit = None
+        abort_hit = None
+        for outcome in outcomes:
+            if outcome is None:
+                continue
+            status, peer_id, message_id, detail, extra = outcome
+            if status == "existing":
+                with conn:
+                    media_mod.set_media_path(
+                        conn,
+                        peer_id,
+                        message_id,
+                        path=detail,
+                        media_kind=extra,
+                    )
+                skipped += 1
+            elif status == "done":
+                with conn:
+                    media_mod.set_media_path(
+                        conn,
+                        peer_id,
+                        message_id,
+                        path=detail,
+                        media_kind=extra,
+                    )
+                downloaded += 1
+            elif status == "busy":
+                skipped += 1
+            elif status == "flood":
+                if flood_hit is None:
+                    flood_hit = (message_id, detail, extra)
+            elif status == "abort":
+                if abort_hit is None:
+                    abort_hit = detail
+            elif status == "transient":
+                note(
+                    f"archive sync: media pass stopped at {peer_id}/{message_id}: "
+                    f"{type(detail).__name__}: {detail}"
+                )
+                stop_transient = True
+            else:
+                with conn:
+                    media_mod.record_media_failure(
+                        conn, peer_id, message_id, error=detail
+                    )
+                failed.append(
+                    {"peer_id": peer_id, "message_id": message_id, "error": detail}
+                )
+        if abort_hit is not None:
+            raise abort_hit
+        if flood_hit is not None:
+            message_id, seconds, exc = flood_hit
             raise RateLimitError(
                 f"rate limited during archive media fetch of {message_id}",
                 retry_after=seconds,
             ) from exc
-        except DownloadBusyError:
-            skipped += 1
-            continue
-        except RUN_ABORTING_ERRORS:
-            raise
-        except (telethon_errors.ServerError, telethon_errors.TimedOutError) as exc:
-            note(
-                f"archive sync: media pass stopped at {peer_id}/{message_id}: "
-                f"{type(exc).__name__}: {exc}"
-            )
+        if stop_transient:
             break
-        except Exception as exc:
-            error = f"{type(exc).__name__}:{exc}"
-            with conn:
-                media_mod.record_media_failure(conn, peer_id, message_id, error=error)
-            failed.append(
-                {"peer_id": peer_id, "message_id": message_id, "error": error}
-            )
     return {
         "limit": limit,
         "queued": len(rows),
