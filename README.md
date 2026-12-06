@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" width="84" height="84" alt="Telex">
+<img src="docs/assets/logo.png" width="88" height="88" alt="Telex">
 
 # Telex
 
