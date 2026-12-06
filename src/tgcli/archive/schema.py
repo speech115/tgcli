@@ -117,7 +117,8 @@ _INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date)",
     "CREATE INDEX IF NOT EXISTS idx_transcripts_media_queue "
     "ON transcripts(media_status, media_kind)",
-    "CREATE INDEX IF NOT EXISTS idx_transcripts_status ON transcripts(status, attempts)",
+    "CREATE INDEX IF NOT EXISTS idx_transcripts_status "
+    "ON transcripts(status, attempts)",
 )
 
 
