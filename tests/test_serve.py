@@ -262,3 +262,44 @@ def test_tg_mcp_command_and_untrusted_contract_surface():
     assert wrapped["text"].endswith(untrusted.CLOSE.format(nonce="0123456789ab"))
     assert callable(untrusted.neutralize)
     assert {"nonce", "wrapped", "neutralized", "signals"} <= set(vars(report))
+
+
+def test_serve_multiplexes_id_tagged_reads_concurrently(env, monkeypatch):
+    class BarrierClient(ConnectingClient):
+        def __init__(self, dialogs):
+            super().__init__(dialogs=dialogs)
+            self.in_flight = 0
+            self.max_in_flight = 0
+            self._both = asyncio.Event()
+
+        async def iter_dialogs(self, *args, **kwargs):
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            if self.in_flight >= 2:
+                self._both.set()
+            try:
+                await asyncio.wait_for(self._both.wait(), timeout=2.0)
+                async for row in super().iter_dialogs(*args, **kwargs):
+                    yield row
+            finally:
+                self.in_flight -= 1
+
+    client = BarrierClient(dialogs=[dialog("Alice", 1), dialog("Bob", 2)])
+    install(monkeypatch, client)
+
+    code, replies = run_serve(
+        [
+            {"id": "a", "argv": ["dialogs", "--limit", "1"]},
+            {"id": "b", "argv": ["dialogs", "--limit", "2"]},
+        ]
+    )
+
+    assert code == 0
+    assert client.max_in_flight == 2
+    by_id = {row["id"]: row for row in replies[1:]}
+    assert set(by_id) == {"a", "b"}
+    assert [d["name"] for d in json.loads(by_id["a"]["stdout"])["dialogs"]] == ["Alice"]
+    assert [d["name"] for d in json.loads(by_id["b"]["stdout"])["dialogs"]] == [
+        "Alice",
+        "Bob",
+    ]

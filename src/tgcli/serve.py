@@ -98,13 +98,20 @@ def invoke(argv: list[str], parser: argparse.ArgumentParser, stdin: str = "") ->
 def _holding(
     account: Account, role: str | None, *, updates: bool = False
 ) -> Generator[Any]:
-    """Keep the session connected on a loop of its own for the block."""
+    """Keep the session connected on the shared loop (or a dedicated one)."""
+    held = session.hold(account, role=role, updates=updates)
+    if loop._loop is not None:
+        tg = loop.run(held.__aenter__())
+        try:
+            yield tg
+        finally:
+            loop.run(held.__aexit__(None, None, None))
+        return
     event_loop = asyncio.new_event_loop()
     thread = threading.Thread(
         target=event_loop.run_forever, name="tg-serve", daemon=True
     )
     thread.start()
-    held = session.hold(account, role=role, updates=updates)
     with loop.running_on(event_loop):
         tg = loop.run(held.__aenter__())
         try:
@@ -115,18 +122,125 @@ def _holding(
     thread.join(timeout=5)
 
 
+class _RWGate:
+    """Allow concurrent read-only invocations while serializing mutations."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._readers = 0
+        self._writer = False
+        self._waiting_writers = 0
+
+    @contextlib.contextmanager
+    def read(self) -> Generator[None]:
+        with self._cond:
+            while self._writer or self._waiting_writers > 0:
+                self._cond.wait()
+            self._readers += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._readers -= 1
+                if self._readers == 0:
+                    self._cond.notify_all()
+
+    @contextlib.contextmanager
+    def write(self) -> Generator[None]:
+        with self._cond:
+            self._waiting_writers += 1
+            try:
+                while self._writer or self._readers > 0:
+                    self._cond.wait()
+                self._writer = True
+            finally:
+                self._waiting_writers -= 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._writer = False
+                self._cond.notify_all()
+
+
+def _is_read_argv(parser: argparse.ArgumentParser, argv: list[str]) -> bool:
+    try:
+        with (
+            output.redirect_stdout(io.StringIO()),
+            output.redirect_stderr(io.StringIO()),
+        ):
+            args = parser.parse_args(argv)
+        return command_key(args) in keep_mod.KEPT
+    except (SystemExit, TgcliError):
+        return False
+
+
 def serve(
     alias: str | None, role: str | None, requests: IO[str], replies: IO[str]
 ) -> int:
     account = resolve_account(load_config(), alias)
     prefix = ["--account", account.alias, *(["--session-role", role] if role else [])]
     parser = build_parser()
-    with _holding(account, role):
-        _reply(replies, {"ready": True, "account": account.alias, "role": role})
+    reply_lock = threading.Lock()
+    rw = _RWGate()
+    pending: set[Any] = set()
+    pending_lock = threading.Lock()
+
+    def send(payload: dict) -> None:
+        with reply_lock:
+            _reply(replies, payload)
+
+    def run_mux(line: str, req_id: Any, is_read: bool) -> None:
+        scope = rw.read() if is_read else rw.write()
+        with scope:
+            reply = handle(line, prefix, parser)
+        send({"id": req_id, **reply})
+
+    with (
+        _holding(account, role),
+        output.thread_local_streams(),
+        ThreadPoolExecutor(
+            max_workers=KEEP_MAX_WORKERS, thread_name_prefix="tg-serve-req"
+        ) as executor,
+    ):
+        send({"ready": True, "account": account.alias, "role": role})
         for line in requests:
-            if line.strip():
-                _reply(replies, handle(line, prefix, parser))
+            if not line.strip():
+                continue
+            parsed: object = None
+            with contextlib.suppress(json.JSONDecodeError):
+                parsed = json.loads(line)
+            if isinstance(parsed, dict) and "id" in parsed:
+                req_id = parsed["id"]
+                is_read = False
+                with contextlib.suppress(TgcliError):
+                    argv = request_argv(parsed)
+                    is_read = _is_read_argv(parser, [*prefix, "--json", *argv])
+                fut = executor.submit(run_mux, line, req_id, is_read)
+                with pending_lock:
+                    pending.add(fut)
+                fut.add_done_callback(
+                    lambda done: _discard_pending(pending, pending_lock, done)
+                )
+            else:
+                _wait_pending(pending, pending_lock)
+                with rw.write():
+                    reply = handle(line, prefix, parser)
+                send(reply)
+        _wait_pending(pending, pending_lock)
     return 0
+
+
+def _discard_pending(pending: set[Any], lock: threading.Lock, fut: Any) -> None:
+    with lock:
+        pending.discard(fut)
+
+
+def _wait_pending(pending: set[Any], lock: threading.Lock) -> None:
+    with lock:
+        snapshot = list(pending)
+    for fut in snapshot:
+        fut.result()
 
 
 KEEP_BUSY = 75
@@ -202,6 +316,10 @@ def keep(
     role: str | None,
     idle: float,
     listener: Listener | None = None,
+    *,
+    shared_parser: argparse.ArgumentParser | None = None,
+    shared_gate: _EnvGate | None = None,
+    shutdown_event: threading.Event | None = None,
 ) -> int:
     """Hold one session and answer kept commands until idle or asked to go.
 
@@ -219,9 +337,12 @@ def keep(
         lock = session.session_path(account, role).with_suffix(".lock")
         if session.lock_file_held(lock) is True:
             return KEEP_BUSY
-        parser = build_parser()
+        parser = shared_parser if shared_parser is not None else build_parser()
         path = keep_mod.socket_path(name)
-        if threading.current_thread() is threading.main_thread():
+        if (
+            shutdown_event is None
+            and threading.current_thread() is threading.main_thread()
+        ):
             signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0))
         with _holding(account, role, updates=listener is not None) as tg:
             path.unlink(missing_ok=True)
@@ -233,7 +354,15 @@ def keep(
                 server.bind(str(path))
                 os.chmod(path, 0o600)
                 server.listen(16)
-                _keep_loop(server, parser, name, idle, listener)
+                _keep_loop(
+                    server,
+                    parser,
+                    name,
+                    idle,
+                    listener,
+                    shared_gate=shared_gate,
+                    shutdown_event=shutdown_event,
+                )
             finally:
                 server.close()
                 path.unlink(missing_ok=True)
@@ -247,9 +376,13 @@ def _keep_loop(
     name: str,
     idle: float,
     listener: Listener | None = None,
+    *,
+    shared_gate: _EnvGate | None = None,
+    shutdown_event: threading.Event | None = None,
 ) -> None:
     mark = keep_mod.fingerprint()
-    gate = _EnvGate(keep_mod.tgcli_env())
+    owns_gate = shared_gate is None
+    gate = shared_gate if shared_gate is not None else _EnvGate(keep_mod.tgcli_env())
     state_lock = threading.Lock()
     wall, mono = time.time(), time.monotonic()
     in_flight = 0
@@ -297,7 +430,9 @@ def _keep_loop(
     )
     try:
         with output.thread_local_streams():
-            while not stop_event.is_set():
+            while not stop_event.is_set() and (
+                shutdown_event is None or not shutdown_event.is_set()
+            ):
                 with state_lock:
                     busy = in_flight > 0
                     cur_wall, cur_mono = wall, mono
@@ -310,7 +445,9 @@ def _keep_loop(
                         break
                     with state_lock:
                         wall, mono = time.time(), time.monotonic()
-                    if listener.due(time.monotonic()):
+                    if listener.due(time.monotonic()) or listener.clone_due(
+                        time.monotonic()
+                    ):
                         with gate.exclusive():
                             listener.tick()
                         with state_lock:
@@ -320,7 +457,11 @@ def _keep_loop(
                     RELEASE_POLL_SECONDS,
                 )
                 readable, _, _ = select.select([server, wake_r], [], [], timeout)
-                if wake_r in readable or stop_event.is_set():
+                if (
+                    wake_r in readable
+                    or stop_event.is_set()
+                    or (shutdown_event is not None and shutdown_event.is_set())
+                ):
                     break
                 if server not in readable:
                     continue
@@ -346,7 +487,8 @@ def _keep_loop(
                 executor.submit(serve_conn, conn)
     finally:
         executor.shutdown(wait=True)
-        gate.restore()
+        if owns_gate:
+            gate.restore()
         with contextlib.suppress(OSError):
             os.close(wake_r)
         with contextlib.suppress(OSError):
@@ -361,6 +503,10 @@ LISTEN_RETRY_SECONDS = 5.0
 LISTEN_LEND_SECONDS = keep_mod.RELEASE_GRACE_SECONDS
 LISTEN_POLL_SECONDS = 0.1
 LISTEN_SYNC_RUNTIME = "20"
+CLONE_QUIET_SECONDS = 3.0
+CLONE_PERIOD_SECONDS = 300.0
+CLONE_SYNC_RUNTIME = "120"
+DAEMON_SCAN_SECONDS = 30.0
 
 _PRIVATE_UPDATES = (
     types.UpdateNewMessage,
@@ -388,6 +534,46 @@ def _archived_channels(alias: str) -> frozenset[int]:
         return frozenset()
 
 
+def _account_user_id_from_archive(alias: str) -> int | None:
+    path = archive_commands.db_path(alias)
+    if not path.is_file():
+        return None
+    try:
+        with contextlib.closing(
+            sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        ) as conn:
+            row = conn.execute(
+                "SELECT account_user_id FROM meta WHERE id = 1"
+            ).fetchone()
+            return int(row[0]) if row and row[0] is not None else None
+    except (sqlite3.Error, ValueError):
+        return None
+
+
+def _cloned_peers_for(user_id: int | None) -> frozenset[int]:
+    if user_id is None:
+        return frozenset()
+    from tgcli.clone import lookup as clone_lookup
+
+    peers: set[int] = set()
+    for loaded in clone_lookup.loaded_states():
+        if loaded.account_user_id == user_id:
+            peers.add(int(clone_lookup.source_ref(loaded)))
+    return frozenset(peers)
+
+
+def _update_peer_id(update: object) -> int | None:
+    if isinstance(update, _CHANNEL_UPDATES):
+        peer = getattr(update.message, "peer_id", None)
+        return telethon_utils.get_peer_id(peer) if peer is not None else None
+    if isinstance(update, types.UpdateDeleteChannelMessages):
+        return telethon_utils.get_peer_id(types.PeerChannel(update.channel_id))
+    if isinstance(update, (types.UpdateNewMessage, types.UpdateEditMessage)):
+        peer = getattr(update.message, "peer_id", None)
+        return telethon_utils.get_peer_id(peer) if peer is not None else None
+    return None
+
+
 def archivable(update: object, channels: frozenset[int]) -> bool:
     """True when a pushed update may change what the archive holds."""
     if isinstance(update, _PRIVATE_UPDATES):
@@ -402,7 +588,7 @@ def archivable(update: object, channels: frozenset[int]) -> bool:
 
 
 class Listener:
-    """Turns Telegram's pushes into `archive sync` runs inside a keeper.
+    """Turns Telegram's pushes into `archive sync` (and optional `clone sync`) runs.
 
     A push is only a hint: the sync itself reads the archive's own changes
     cursor, so a push that never came, or a stretch while the session was
@@ -417,27 +603,57 @@ class Listener:
     waiting; one that stopped with work left runs again after the gap.
     """
 
-    def __init__(self, alias: str, prefix: list[str]):
+    def __init__(
+        self,
+        alias: str,
+        prefix: list[str],
+        *,
+        clone_sync: bool = False,
+        auto_transcribe: bool = True,
+    ):
         self.alias, self.prefix = alias, prefix
+        self.clone_sync = clone_sync
+        self.auto_transcribe = auto_transcribe
         self.channels: frozenset[int] = frozenset()
+        self.cloned_peers: frozenset[int] = frozenset()
+        self.user_id: int | None = None
         self.parser: argparse.ArgumentParser | None = None
         self.first: float | None = None
         self.last: float | None = None
         self.synced: float | None = None
         self.synced_wall = 0.0
+        self.clone_dirty = False
+        self.clone_last: float | None = None
+        self.clone_synced: float | None = None
+        self.clone_synced_wall = 0.0
+        self._transcribe_thread: threading.Thread | None = None
         self.guard = threading.Lock()
 
     def attach(self, tg: Any, parser: argparse.ArgumentParser) -> None:
         self.parser = parser
         self.channels = _archived_channels(self.alias)
+        if self.clone_sync:
+            self.user_id = _account_user_id_from_archive(self.alias)
+            if self.user_id is None:
+                with contextlib.suppress(Exception):
+                    me = loop.run(tg.get_me())
+                    if me is not None and getattr(me, "id", None) is not None:
+                        self.user_id = int(me.id)
+            self.cloned_peers = _cloned_peers_for(self.user_id)
         tg.add_event_handler(self.on_update, events.Raw)
 
     async def on_update(self, update: object) -> None:
+        now = time.monotonic()
         if archivable(update, self.channels):
-            now = time.monotonic()
             with self.guard:
                 self.first = self.first if self.first is not None else now
                 self.last = now
+        if self.clone_sync and self.cloned_peers:
+            peer_id = _update_peer_id(update)
+            if peer_id is not None and peer_id in self.cloned_peers:
+                with self.guard:
+                    self.clone_dirty = True
+                    self.clone_last = now
 
     def due(self, now: float) -> bool:
         if (
@@ -455,24 +671,74 @@ class Listener:
             )
         return settled and now - self.synced >= LISTEN_GAP_SECONDS
 
+    def clone_due(self, now: float) -> bool:
+        if not self.clone_sync or not self.cloned_peers:
+            return False
+        if (
+            self.clone_synced is None
+            or now - self.clone_synced >= CLONE_PERIOD_SECONDS
+            or time.time() - self.clone_synced_wall >= CLONE_PERIOD_SECONDS
+        ):
+            return True
+        with self.guard:
+            if not self.clone_dirty or self.clone_last is None:
+                return False
+            return now - self.clone_last >= CLONE_QUIET_SECONDS
+
+    def _maybe_transcribe(self, stdout: str) -> None:
+        if not self.auto_transcribe or self.parser is None:
+            return
+        if not _downloaded_media(stdout):
+            return
+        if self._transcribe_thread is not None and self._transcribe_thread.is_alive():
+            return
+        parser = self.parser
+
+        def run_transcribe() -> None:
+            argv = [*self.prefix, "--json", "--max-runtime", "300"]
+            invoke([*argv, "archive", "transcribe", "--limit", "20"], parser)
+
+        self._transcribe_thread = threading.Thread(
+            target=run_transcribe,
+            name=f"tg-transcribe-{self.alias}",
+            daemon=True,
+        )
+        self._transcribe_thread.start()
+
     def tick(self) -> None:
         now = time.monotonic()
-        if self.parser is None or not self.due(now):
+        if self.parser is None:
             return
-        with self.guard:
-            self.first = self.last = None
-        self.synced, self.synced_wall = now, time.time()
-        argv = [*self.prefix, "--json", "--max-runtime", LISTEN_SYNC_RUNTIME]
-        result = invoke([*argv, "archive", "sync"], self.parser)
-        if result["exit_code"] != 0:
-            output.note(
-                f"listen: archive sync exit {result['exit_code']}: "
-                f"{result['stdout'].strip()[-300:]}"
-            )
-        elif _left_work(result["stdout"]):
+        if self.due(now):
             with self.guard:
-                self.first = self.last = time.monotonic()
-        self.channels = _archived_channels(self.alias)
+                self.first = self.last = None
+            self.synced, self.synced_wall = now, time.time()
+            argv = [*self.prefix, "--json", "--max-runtime", LISTEN_SYNC_RUNTIME]
+            result = invoke([*argv, "archive", "sync"], self.parser)
+            if result["exit_code"] != 0:
+                output.note(
+                    f"listen: archive sync exit {result['exit_code']}: "
+                    f"{result['stdout'].strip()[-300:]}"
+                )
+            else:
+                if _left_work(result["stdout"]):
+                    with self.guard:
+                        self.first = self.last = time.monotonic()
+                self._maybe_transcribe(result["stdout"])
+            self.channels = _archived_channels(self.alias)
+        if self.clone_due(time.monotonic()):
+            with self.guard:
+                self.clone_dirty = False
+                self.clone_last = None
+            self.clone_synced, self.clone_synced_wall = time.monotonic(), time.time()
+            argv = [*self.prefix, "--json", "--max-runtime", CLONE_SYNC_RUNTIME]
+            result = invoke([*argv, "clone", "sync", "--all"], self.parser)
+            if result["exit_code"] != 0:
+                output.note(
+                    f"listen: clone sync exit {result['exit_code']}: "
+                    f"{result['stdout'].strip()[-300:]}"
+                )
+            self.cloned_peers = _cloned_peers_for(self.user_id)
 
 
 def _left_work(stdout: str) -> bool:
@@ -483,7 +749,23 @@ def _left_work(stdout: str) -> bool:
         return False
 
 
-def listen(alias: str | None, role: str | None) -> int:
+def _downloaded_media(stdout: str) -> int:
+    try:
+        media = json.loads(stdout).get("media")
+        return int(media.get("downloaded", 0)) if isinstance(media, dict) else 0
+    except (ValueError, AttributeError, TypeError):
+        return 0
+
+
+def listen(
+    alias: str | None,
+    role: str | None,
+    *,
+    clone_sync: bool = False,
+    shared_parser: argparse.ArgumentParser | None = None,
+    shared_gate: _EnvGate | None = None,
+    shutdown_event: threading.Event | None = None,
+) -> int:
     """Hold the session for good and keep its archive current (ADR-0134).
 
     The session is lent to any other `tg` that asks, as a keeper's is; the
@@ -493,7 +775,7 @@ def listen(alias: str | None, role: str | None) -> int:
     account = resolve_account(load_config(), alias)
     name = keep_mod.key(account.session, role)
     prefix = ["--account", account.alias, *(["--session-role", role] if role else [])]
-    listener = Listener(account.alias, prefix)
+    listener = Listener(account.alias, prefix, clone_sync=clone_sync)
     if safety.readonly_env():
         output.note(
             "listen: TGCLI_READONLY blocks archive sync, a local write; "
@@ -501,13 +783,124 @@ def listen(alias: str | None, role: str | None) -> int:
         )
     mark = keep_mod.fingerprint()
     lock = session.session_path(account, role).with_suffix(".lock")
-    while keep_mod.fingerprint() == mark:
-        if keep(account.alias, role, math.inf, listener) != KEEP_BUSY:
+    while keep_mod.fingerprint() == mark and (
+        shutdown_event is None or not shutdown_event.is_set()
+    ):
+        if (
+            keep(
+                account.alias,
+                role,
+                math.inf,
+                listener,
+                shared_parser=shared_parser,
+                shared_gate=shared_gate,
+                shutdown_event=shutdown_event,
+            )
+            != KEEP_BUSY
+        ):
+            if shutdown_event is not None and shutdown_event.is_set():
+                break
             _let_borrower_in(lock)
         elif keep_mod.alive(name):
             keep_mod.release_path(name).touch()
-        time.sleep(LISTEN_RETRY_SECONDS)
+        if shutdown_event is not None:
+            shutdown_event.wait(LISTEN_RETRY_SECONDS)
+        else:
+            time.sleep(LISTEN_RETRY_SECONDS)
     return 0
+
+
+def daemon(
+    role: str | None = None,
+    *,
+    clone_sync: bool = False,
+    clone_sync_accounts: frozenset[str] = frozenset(),
+    shutdown_event: threading.Event | None = None,
+) -> int:
+    """Hold every configured account in one process and one asyncio event loop."""
+    ensure_state_dir("keep")
+    lock_name = "daemon" if role is None else f"daemon@{role}"
+    with keep_mod.lock_path(lock_name).open("w") as owner:
+        try:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return KEEP_BUSY
+        stop = shutdown_event if shutdown_event is not None else threading.Event()
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, lambda signum, frame: stop.set())
+            signal.signal(signal.SIGINT, lambda signum, frame: stop.set())
+        mark = keep_mod.fingerprint()
+        parser = build_parser()
+        gate = _EnvGate(keep_mod.tgcli_env())
+        event_loop = asyncio.new_event_loop()
+        loop_thread = threading.Thread(
+            target=event_loop.run_forever, name="tg-daemon-loop", daemon=True
+        )
+        loop_thread.start()
+        workers: dict[str, threading.Thread] = {}
+        try:
+            with loop.running_on(event_loop), output.thread_local_streams():
+                while not stop.is_set() and keep_mod.fingerprint() == mark:
+                    try:
+                        config = load_config()
+                    except TgcliError as exc:
+                        output.note(f"daemon: config error: {exc}")
+                        stop.wait(DAEMON_SCAN_SECONDS)
+                        continue
+                    for account in config.accounts.values():
+                        existing = workers.get(account.alias)
+                        if existing is not None and existing.is_alive():
+                            continue
+                        if not session.session_path(account, role).is_file():
+                            continue
+                        enable_clone = (
+                            clone_sync or account.alias in clone_sync_accounts
+                        )
+                        thread = threading.Thread(
+                            target=_run_daemon_account,
+                            args=(account.alias, role),
+                            kwargs={
+                                "clone_sync": enable_clone,
+                                "shared_parser": parser,
+                                "shared_gate": gate,
+                                "shutdown_event": stop,
+                            },
+                            name=f"tg-daemon-{account.alias}",
+                            daemon=True,
+                        )
+                        workers[account.alias] = thread
+                        thread.start()
+                    stop.wait(DAEMON_SCAN_SECONDS)
+                stop.set()
+                for thread in workers.values():
+                    thread.join(timeout=10)
+                gate.restore()
+        finally:
+            event_loop.call_soon_threadsafe(event_loop.stop)
+            loop_thread.join(timeout=5)
+    return 0
+
+
+def _run_daemon_account(
+    alias: str,
+    role: str | None,
+    *,
+    clone_sync: bool,
+    shared_parser: argparse.ArgumentParser,
+    shared_gate: _EnvGate,
+    shutdown_event: threading.Event,
+) -> None:
+    try:
+        listen(
+            alias,
+            role,
+            clone_sync=clone_sync,
+            shared_parser=shared_parser,
+            shared_gate=shared_gate,
+            shutdown_event=shutdown_event,
+        )
+    except Exception as exc:
+        output.note(f"daemon({alias}): stopped with error: {exc}")
 
 
 def _let_borrower_in(lock: Path) -> None:
@@ -666,12 +1059,35 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="hold the session for good and keep its archive current",
     )
+    parser.add_argument(
+        "--daemon",
+        action="store_true",
+        help="hold every configured account in one process and event loop",
+    )
+    parser.add_argument(
+        "--clone-sync",
+        action="store_true",
+        help="run clone sync on the held session for accounts that own clones",
+    )
+    parser.add_argument(
+        "--clone-sync-account",
+        action="append",
+        default=[],
+        metavar="ALIAS",
+        help="run clone sync inside --daemon for the named account alias",
+    )
     args = parser.parse_args(argv)
     replies = sys.stdout
     sys.stdout = sys.stderr
     try:
+        if args.daemon:
+            return daemon(
+                args.session_role,
+                clone_sync=args.clone_sync,
+                clone_sync_accounts=frozenset(args.clone_sync_account),
+            )
         if args.listen:
-            return listen(args.account, args.session_role)
+            return listen(args.account, args.session_role, clone_sync=args.clone_sync)
         if args.keep is not None:
             return keep(args.account, args.session_role, args.keep)
         return serve(args.account, args.session_role, sys.stdin, replies)

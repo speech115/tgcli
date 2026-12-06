@@ -11,6 +11,9 @@ from tgcli.errors import TgcliError
 from tgcli.formatting import mask_phones_in_text
 
 _SENTINEL = object()
+_STREAMS_LOCK = threading.Lock()
+_STREAMS_DEPTH = 0
+_ORIG_STREAMS: tuple[IO[str], IO[str], IO[str]] | None = None
 
 
 class _ThreadLocalStream:
@@ -30,17 +33,26 @@ class _ThreadLocalStream:
 @contextlib.contextmanager
 def thread_local_streams() -> Generator[None]:
     """Install thread-local proxies on sys.stdout/stderr/stdin."""
-    orig_out, orig_err, orig_in = sys.stdout, sys.stderr, sys.stdin
-    if not isinstance(orig_out, _ThreadLocalStream):
-        sys.stdout = _ThreadLocalStream(orig_out)  # type: ignore[assignment]
-    if not isinstance(orig_err, _ThreadLocalStream):
-        sys.stderr = _ThreadLocalStream(orig_err)  # type: ignore[assignment]
-    if not isinstance(orig_in, _ThreadLocalStream):
-        sys.stdin = _ThreadLocalStream(orig_in)  # type: ignore[assignment]
+    global _STREAMS_DEPTH, _ORIG_STREAMS
+    with _STREAMS_LOCK:
+        if _STREAMS_DEPTH == 0:
+            orig_out, orig_err, orig_in = sys.stdout, sys.stderr, sys.stdin
+            _ORIG_STREAMS = (orig_out, orig_err, orig_in)
+            if not isinstance(orig_out, _ThreadLocalStream):
+                sys.stdout = _ThreadLocalStream(orig_out)  # type: ignore[assignment]
+            if not isinstance(orig_err, _ThreadLocalStream):
+                sys.stderr = _ThreadLocalStream(orig_err)  # type: ignore[assignment]
+            if not isinstance(orig_in, _ThreadLocalStream):
+                sys.stdin = _ThreadLocalStream(orig_in)  # type: ignore[assignment]
+        _STREAMS_DEPTH += 1
     try:
         yield
     finally:
-        sys.stdout, sys.stderr, sys.stdin = orig_out, orig_err, orig_in
+        with _STREAMS_LOCK:
+            _STREAMS_DEPTH -= 1
+            if _STREAMS_DEPTH == 0 and _ORIG_STREAMS is not None:
+                sys.stdout, sys.stderr, sys.stdin = _ORIG_STREAMS
+                _ORIG_STREAMS = None
 
 
 @contextlib.contextmanager
