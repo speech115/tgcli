@@ -270,6 +270,18 @@ def _restrict_sidecars(db_path: Path) -> None:
             restrict_file(sidecar)
 
 
+def load_meta(db_path: Path) -> dict[str, Any]:
+    """Read only the `meta` row without scanning mapping tables or B-trees."""
+    conn = connect(db_path, verify_integrity=False)
+    try:
+        row = conn.execute("SELECT * FROM meta WHERE id = 1").fetchone()
+        if row is None:
+            raise PolicyError("clone state database has no meta row")
+        return {name: row[name] for name in META_FIELDS}
+    finally:
+        conn.close()
+
+
 def load(db_path: Path) -> tuple[dict[str, Any], dict[MapTable, dict[int, int]]]:
     """The meta row and every map table, read raw; ``clone.state`` validates."""
     conn = connect(db_path)

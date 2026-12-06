@@ -6,20 +6,20 @@
         "phase": "initial",
         "exit": 0,
         "requests": {
-          "ForwardMessagesRequest": 73,
+          "ForwardMessagesRequest": 72,
           "GetDiscussionMessageRequest": 48,
           "GetFullChannelRequest": 1,
-          "GetHistoryRequest (iter_messages)": 8,
+          "GetHistoryRequest (iter_messages)": 7,
           "GetParticipantsRequest (iter_participants)": 2,
           "SendMediaRequest": 7,
           "SendMessageRequest": 137,
           "get_entity": 5,
           "get_input_entity": 1,
           "get_me": 2,
-          "get_messages": 11
+          "get_messages": 7
         },
-        "total_requests": 295,
-        "state_saves": 676,
+        "total_requests": 289,
+        "state_saves": 674,
         "completeness": {
           "expected": 312,
           "copied": 312,

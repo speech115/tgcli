@@ -562,9 +562,11 @@ def _cloned_peers_for(user_id: int | None) -> frozenset[int]:
     from tgcli.clone import lookup as clone_lookup
 
     peers: set[int] = set()
-    for loaded in clone_lookup.loaded_states():
-        if loaded.account_user_id == user_id:
-            peers.add(int(clone_lookup.source_ref(loaded)))
+    for meta in clone_lookup.loaded_meta():
+        if meta.get("account_user_id") == user_id:
+            source_kind = str(meta["source_kind"])
+            source_peer_id = int(meta["source_peer_id"])
+            peers.add(clone_lookup._marked_peer_id(source_kind, source_peer_id))
     return frozenset(peers)
 
 

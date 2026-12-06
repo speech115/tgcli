@@ -1031,3 +1031,16 @@ def test_clone_init_ergonomics_does_not_swallow_flood_or_dead_session(
     assert code == expected_exit
     payload = json.loads(capsys.readouterr().out)
     assert "error" in payload
+
+
+def test_fresh_clone_init_skips_full_dialog_scan(config_env, monkeypatch, capsys):
+    class NoDialogScanClient(CloneInitClient):
+        def iter_dialogs(self):
+            raise AssertionError("fresh clone init must not scan all dialogs")
+
+    client = NoDialogScanClient()
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "init", "@source", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["clone"]["status"] == "ready"

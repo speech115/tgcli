@@ -9,7 +9,7 @@ from typing import ClassVar, Literal
 from tgcli.clone import state
 from tgcli.clone.ids import DestCommentId, DestPostId, SourceCommentId, SourcePostId
 
-WINDOW = 50
+WINDOW = 100
 
 LegKind = Literal["posts", "discussion"]
 

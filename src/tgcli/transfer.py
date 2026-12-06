@@ -7,8 +7,16 @@ import contextlib
 import fcntl
 import hashlib
 import os
-from collections.abc import Awaitable, Callable, Coroutine, Generator, Iterable
-from contextlib import contextmanager
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Generator,
+    Iterable,
+)
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -314,6 +322,109 @@ async def _open_sender_pool(tg: Any, dc_id: int, count: int) -> list[Any]:
     return opened
 
 
+class _TransferPool:
+    """Reusable per-DC MTProtoSender pool scoped to one multi-file transfer run."""
+
+    def __init__(self, tg: Any) -> None:
+        self._tg = tg
+        self._idle: dict[int, list[Any]] = {}
+
+    async def acquire(self, dc_id: int, count: int) -> list[Any]:
+        bucket = self._idle.setdefault(dc_id, [])
+        taken: list[Any] = []
+        while bucket and len(taken) < count:
+            taken.append(bucket.pop())
+        missing = count - len(taken)
+        if missing <= 0:
+            return taken
+        results = await asyncio.gather(
+            *(_open_dc_sender(self._tg, dc_id) for _ in range(missing)),
+            return_exceptions=True,
+        )
+        opened: list[Any] = []
+        abort_exc: BaseException | None = None
+        failed = False
+        for item in results:
+            if isinstance(item, BaseException):
+                failed = True
+                if (
+                    isinstance(item, tg_errors.RUN_ABORTING_ERRORS)
+                    and abort_exc is None
+                ):
+                    abort_exc = item
+            else:
+                opened.append(item)
+        if abort_exc is not None:
+            bucket.extend(taken)
+            await _close_senders(opened)
+            raise abort_exc
+        if failed or len(taken) + len(opened) < 2:
+            bucket.extend(taken)
+            await _close_senders(opened)
+            return []
+        return [*taken, *opened]
+
+    async def release(
+        self, dc_id: int, senders: list[Any], *, healthy: bool = True
+    ) -> None:
+        if not senders:
+            return
+        if healthy:
+            self._idle.setdefault(dc_id, []).extend(senders)
+        else:
+            await _close_senders(senders)
+
+    async def close(self) -> None:
+        all_senders = [s for bucket in self._idle.values() for s in bucket]
+        self._idle.clear()
+        await _close_senders(all_senders)
+
+
+_ACTIVE_POOL: ContextVar[_TransferPool | None] = ContextVar(
+    "tgcli_transfer_pool", default=None
+)
+
+
+@asynccontextmanager
+async def transfer_pool(tg: Any) -> AsyncGenerator[_TransferPool]:
+    """Keep multi-connection DC senders open across files in a sync run."""
+    existing = _ACTIVE_POOL.get()
+    if existing is not None and existing._tg is tg:
+        yield existing
+        return
+    pool = _TransferPool(tg)
+    token = _ACTIVE_POOL.set(pool)
+    try:
+        yield pool
+    finally:
+        _ACTIVE_POOL.reset(token)
+        await pool.close()
+
+
+async def _borrow_senders(
+    tg: Any, dc_id: int, count: int
+) -> tuple[list[Any], _TransferPool | None]:
+    pool = _ACTIVE_POOL.get()
+    if pool is not None and pool._tg is tg:
+        return await pool.acquire(dc_id, count), pool
+    return await _open_sender_pool(tg, dc_id, count), None
+
+
+async def _return_senders(
+    pool: _TransferPool | None,
+    dc_id: int,
+    senders: list[Any],
+    *,
+    healthy: bool = True,
+) -> None:
+    if not senders:
+        return
+    if pool is not None:
+        await pool.release(dc_id, senders, healthy=healthy)
+    else:
+        await _close_senders(senders)
+
+
 async def download_resumable_windowed(
     tg,
     media,
@@ -439,12 +550,18 @@ async def download_resumable_windowed(
             remaining = max(1, (size - start_offset + CHUNK_SIZE - 1) // CHUNK_SIZE)
             active_workers = max(1, min(workers, remaining))
             senders: list[Any] = []
+            borrowed_pool: _TransferPool | None = None
+            borrowed_dc: int | None = None
+            senders_healthy = True
             location: Any = None
             if use_pool and active_workers > 1:
                 dc_id, location = _file_location(media)
                 if dc_id is not None and location is not None:
                     pool_count = min(active_workers, MULTI_CONN_MAX_SENDERS)
-                    senders = await _open_sender_pool(tg, dc_id, pool_count)
+                    senders, borrowed_pool = await _borrow_senders(
+                        tg, dc_id, pool_count
+                    )
+                    borrowed_dc = dc_id
                     if not senders:
                         use_pool = False
                 else:
@@ -471,6 +588,7 @@ async def download_resumable_windowed(
             except _StopRequested:
                 break
             except _FallbackSingleSender:
+                senders_healthy = False
                 use_pool = False
                 finished.clear()
                 start_offset = prefix
@@ -504,8 +622,14 @@ async def download_resumable_windowed(
                     step_down_wait = wait
                     break
                 raise
+            except BaseException:
+                senders_healthy = False
+                raise
             finally:
-                await _close_senders(senders)
+                if borrowed_dc is not None:
+                    await _return_senders(
+                        borrowed_pool, borrowed_dc, senders, healthy=senders_healthy
+                    )
     except BaseException:
         with contextlib.suppress(Exception):
             record()
@@ -580,7 +704,7 @@ async def upload_parts(
     uploaded = 0
     parts_since_progress = 0
 
-    async def worker(index: int, step: int) -> None:
+    async def worker(index: int, step: int, sender: Any = None) -> None:
         nonlocal uploaded, parts_since_progress
         with path.open("rb") as handle:
             for part_index in range(index, part_count, step):
@@ -596,7 +720,11 @@ async def upload_parts(
                     request = functions.upload.SaveFilePartRequest(
                         file_id, part_index, part
                     )
-                result = await tg(request)
+                result = (
+                    await sender.send(request)
+                    if sender is not None
+                    else await tg(request)
+                )
                 if not result:
                     raise RuntimeError(f"Failed to upload file part {part_index}")
                 completed_parts.add(part_index)
@@ -610,8 +738,30 @@ async def upload_parts(
                     parts_since_progress = 0
 
     worker_count = min(parallel, part_count)
+    upload_dc = getattr(getattr(tg, "session", None), "dc_id", None)
+    use_pool = (
+        _supports_multi_conn(tg)
+        and file_size >= MULTI_CONN_THRESHOLD
+        and worker_count > 1
+        and isinstance(upload_dc, int)
+    )
+    senders: list[Any] = []
+    borrowed_pool: _TransferPool | None = None
+    senders_healthy = True
+    if use_pool and isinstance(upload_dc, int):
+        pool_count = min(worker_count, MULTI_CONN_MAX_SENDERS)
+        senders, borrowed_pool = await _borrow_senders(tg, upload_dc, pool_count)
     try:
-        await _run_workers(worker(index, worker_count) for index in range(worker_count))
+        if senders:
+            pool_workers = len(senders)
+            await _run_workers(
+                worker(index, pool_workers, senders[index])
+                for index in range(pool_workers)
+            )
+        else:
+            await _run_workers(
+                worker(index, worker_count) for index in range(worker_count)
+            )
     except tg_errors.FLOOD_ERRORS as flood:
         wait = max(int(flood.seconds), 1)
         pace.record_flood(wait)
@@ -626,6 +776,14 @@ async def upload_parts(
             await worker(0, 1)
         else:
             raise
+    except BaseException:
+        senders_healthy = False
+        raise
+    finally:
+        if senders and isinstance(upload_dc, int):
+            await _return_senders(
+                borrowed_pool, upload_dc, senders, healthy=senders_healthy
+            )
     if progress is not None and parts_since_progress:
         progress(uploaded, file_size)
 

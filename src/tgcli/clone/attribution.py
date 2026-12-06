@@ -121,7 +121,16 @@ async def author_of(tg, source, message, me, cache: dict) -> Author:
             return _identify(None, getattr(message, "sender_id", None))
         entity = source
     else:
-        entity = await _resolve(tg, peer, cache)
+        key = peer_key(peer)
+        if key in cache:
+            entity = cache[key]
+        else:
+            hydrated = getattr(message, "sender", None)
+            if hydrated is not None and _entity_matches_peer(hydrated, peer):
+                cache[key] = hydrated
+                entity = hydrated
+            else:
+                entity = await _resolve(tg, peer, cache)
     return _identify(entity, getattr(message, "sender_id", None))
 
 
@@ -192,11 +201,15 @@ async def forwarded_author_of(tg, message, cache: dict) -> Author:
         return Author(text="", lead="Переслано")
     peer = getattr(fwd, "from_id", None)
     if peer is not None:
-        entity = await _resolve(tg, peer, cache)
-        if entity is None:
+        key = peer_key(peer)
+        if key in cache:
+            entity = cache[key]
+        else:
             entity = await _entity_from_message_forward(message, peer)
             if entity is not None:
-                cache[peer_key(peer)] = entity
+                cache[key] = entity
+            else:
+                entity = await _resolve(tg, peer, cache)
         if entity is not None:
             return _with_forward_lead(_identify(entity, None))
     from_name = getattr(fwd, "from_name", None)

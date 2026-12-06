@@ -30,7 +30,7 @@ from typing import Any
 from telethon import errors as telethon_errors
 from telethon.tl import types
 
-from tgcli import pace
+from tgcli import pace, transfer
 from tgcli.clone import (
     batching,
     comments,
@@ -138,10 +138,11 @@ async def sync_text(
         slot = idle.slot_id(peer, me_id)
     with state.slot_lock(slot):
         try:
-            if peer is not None and (
-                done := await _finish_if_idle(tg, slot, peer, known)
-            ):
-                return done
+            preloaded: state.CloneState | None = None
+            if peer is not None:
+                done, preloaded = await _finish_if_idle(tg, slot, peer, known)
+                if done is not None:
+                    return done
             if resolved is None:
                 resolved = await resolve.resolve_source(
                     tg, source, account_user_id=me_id
@@ -149,22 +150,31 @@ async def sync_text(
             me = await tg.get_me()
             source_entity, source_kind, _ = resolved
             return await _sync_slot(
-                tg, source, account_alias, me, source_entity, source_kind, limit=limit
+                tg,
+                source,
+                account_alias,
+                me,
+                source_entity,
+                source_kind,
+                limit=limit,
+                preloaded=preloaded,
             )
         except FLOOD_ERRORS as flood:
             _remember_flood(slot, flood.seconds)
             raise
 
 
-async def _finish_if_idle(tg, slot: str, peer, known=None) -> dict | None:
+async def _finish_if_idle(
+    tg, slot: str, peer, known=None
+) -> tuple[dict | None, state.CloneState | None]:
     held = state.load(slot)
     if held is None:
-        return None
+        return None, None
     _refuse_during_flood(held)
     if not await idle.up_to_date(tg, held, peer, known):
-        return None
+        return None, held
     idle.finish(held)
-    return _idle_document(held)
+    return _idle_document(held), held
 
 
 async def sync_all(tg, account_alias: str, *, limit: int | None = None) -> dict:
@@ -262,27 +272,49 @@ def _remember_flood(slot: str, seconds: int) -> None:
 
 
 async def _sync_slot(
-    tg, source, account_alias, me, source_entity, source_kind, *, limit
+    tg,
+    source,
+    account_alias,
+    me,
+    source_entity,
+    source_kind,
+    *,
+    limit,
+    preloaded: state.CloneState | None = None,
 ) -> dict:
     """One clone's run, in phases: check the recorded destination, copy the
     posts and comments legs, then carry pins over, list the roster and
     report."""
     clone_state, destination, warned_unstarted = await _open_slot(
-        tg, source, me, source_entity, source_kind
+        tg, source, me, source_entity, source_kind, preloaded=preloaded
     )
     with state.writing(clone_state.clone_id):
-        run = _Run(
-            tg, clone_state, destination, source_entity, account_alias, me, limit
-        )
-        await run.copy_legs()
-        return await _finish(run, warned_unstarted)
+        async with transfer.transfer_pool(tg):
+            run = _Run(
+                tg, clone_state, destination, source_entity, account_alias, me, limit
+            )
+            await run.copy_legs()
+            return await _finish(run, warned_unstarted)
 
 
-async def _open_slot(tg, source, me, source_entity, source_kind):
+async def _open_slot(
+    tg,
+    source,
+    me,
+    source_entity,
+    source_kind,
+    *,
+    preloaded: state.CloneState | None = None,
+):
     """Load the clone and check its destination before any copy: refused
     during a remembered flood, on a changed source or destination kind, an
     unlinked discussion group, or an unexpected destination tail."""
-    clone_state = state.load(state.resolve_slot(me.id, source_entity.id, source_kind))
+    slot = state.resolve_slot(me.id, source_entity.id, source_kind)
+    clone_state = (
+        preloaded
+        if preloaded is not None and preloaded.clone_id == slot
+        else state.load(slot)
+    )
     if clone_state is None or clone_state.destination_peer_id is None:
         raise PolicyError("clone is not initialized; run clone init first")
     _refuse_during_flood(clone_state)

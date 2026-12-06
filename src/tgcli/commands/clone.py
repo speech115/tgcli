@@ -69,7 +69,7 @@ async def _init_slot(
             account_alias,
             {"clone_id": clone_id, "archived": [path.name for path in archived]},
         )
-    clone_state, disable_comments = _load_for_init(
+    clone_state, disable_comments, fresh_marker = _load_for_init(
         clone_id,
         entity,
         source_kind,
@@ -77,7 +77,9 @@ async def _init_slot(
         me,
         no_comments=no_comments,
     )
-    destination = await _destination(tg, clone_state, clone_id, account_alias)
+    destination = await _destination(
+        tg, clone_state, clone_id, account_alias, fresh_marker=fresh_marker
+    )
     titled = await _shape_destination(
         tg, clone_state, destination, clone_id, account_alias
     )
@@ -93,7 +95,13 @@ async def _init_slot(
         state.save(clone_state)
     else:
         await init_peers.init_discussion(
-            tg, destination, clone_state, full_chat, account_alias, clone_id
+            tg,
+            destination,
+            clone_state,
+            full_chat,
+            account_alias,
+            clone_id,
+            fresh_marker=fresh_marker,
         )
     applied = await _apply_ergonomics(
         tg, clone_state, destination, clone_id, account_alias
@@ -125,9 +133,9 @@ def _load_for_init(
     me,
     *,
     no_comments: bool,
-) -> tuple[state.CloneState, bool]:
-    """The clone to initialize, with its creation marker saved, and whether
-    it copies posts only."""
+) -> tuple[state.CloneState, bool, bool]:
+    """The clone to initialize, with its creation marker saved, whether
+    it copies posts only, and whether the marker was newly generated."""
     try:
         existing = state.load(clone_id)
     except PolicyError as exc:
@@ -149,15 +157,21 @@ def _load_for_init(
             "clone init --no-comments cannot disable an existing linked discussion; "
             "re-run with --replace to start a fresh posts-only clone"
         )
-    if clone_state.creation_marker is None:
+    fresh_marker = clone_state.creation_marker is None
+    if fresh_marker:
         nonce = secrets.token_hex(3)
         clone_state.creation_marker = f"tgcli-clone-{clone_id[:12]}-{nonce}"
     state.save(clone_state)
-    return clone_state, disable_comments
+    return clone_state, disable_comments, fresh_marker
 
 
 async def _destination(
-    tg, clone_state: state.CloneState, clone_id: str, account_alias: str
+    tg,
+    clone_state: state.CloneState,
+    clone_id: str,
+    account_alias: str,
+    *,
+    fresh_marker: bool = False,
 ):
     """The recorded destination, else the one a crashed init created under
     this clone's marker, else a new one; recorded before it is returned."""
@@ -175,7 +189,10 @@ async def _destination(
         return destination
     marker = clone_state.creation_marker
     assert marker is not None
-    valid, wrong_shape = await init_peers.marker_candidates(tg, marker, shape_ok)
+    valid: list = []
+    wrong_shape: list = []
+    if not fresh_marker:
+        valid, wrong_shape = await init_peers.marker_candidates(tg, marker, shape_ok)
     if len(valid) + len(wrong_shape) > 1:
         raise PolicyError("clone destination marker matched multiple channels")
     if wrong_shape:
