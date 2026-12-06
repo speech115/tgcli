@@ -70,7 +70,10 @@ def _body_text(message, author, plan) -> tuple[str, list | None]:
     return quote_fallback.apply_body(message, author, plan)
 
 
-def _drops_author(leg: AnyLeg, messages) -> bool:
+FORWARD_BATCH_MAX = 50
+
+
+def drops_author(leg: AnyLeg, messages) -> bool:
     """A broadcast clone hides the source-forward header on the channel's own
     posts, but a post that is itself a forward keeps drop_author=False so
     Telegram restores its original forward header instead of erasing the origin.
@@ -515,7 +518,7 @@ async def forward_batch(
             id=source_ids,
             random_id=random_ids,
             to_peer=destination,
-            drop_author=_drops_author(leg, messages),
+            drop_author=drops_author(leg, messages),
             top_msg_id=top_msg_id,
         )
         response = await run.paces.send.call(lambda: tg(request))

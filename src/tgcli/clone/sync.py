@@ -23,8 +23,11 @@ Invariants (tests: test_clone_sync_faults' CloneSyncFaultMachine):
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
+from telethon import errors as telethon_errors
 from telethon.tl import types
 
 from tgcli import pace
@@ -51,7 +54,70 @@ from tgcli.clone import (
 from tgcli.clone.state import Comments
 from tgcli.errors import PartialFailure, PolicyError, RateLimitError, TgcliError
 from tgcli.output import note
-from tgcli.tg_errors import FLOOD_ERRORS
+from tgcli.tg_errors import FLOOD_ERRORS, RUN_ABORTING_ERRORS, TRANSIENT_ERRORS
+
+
+@dataclass
+class _ForwardChunk:
+    """Consecutive compatible forwarded batches waiting to go in one RPC."""
+
+    leg: legs.AnyLeg
+    source: Any
+    dest: Any
+    drop_author: bool
+    topic_dest: int | None
+    batches: list[tuple[list[Any], transport.TransportPlan]] = field(
+        default_factory=list
+    )
+    messages: list[Any] = field(default_factory=list)
+    message_ids: set[int] = field(default_factory=set)
+
+    @property
+    def top_key(self) -> int | None:
+        return (
+            None
+            if self.topic_dest in (None, topics.GENERAL_TOPIC_ID)
+            else self.topic_dest
+        )
+
+    def accepts(
+        self,
+        leg: legs.AnyLeg,
+        drop_author: bool,
+        topic_dest: int | None,
+        count: int,
+    ) -> bool:
+        top_key = None if topic_dest in (None, topics.GENERAL_TOPIC_ID) else topic_dest
+        return (
+            self.leg.kind == leg.kind
+            and self.drop_author == drop_author
+            and self.top_key == top_key
+            and len(self.messages) + count <= clone_send.FORWARD_BATCH_MAX
+        )
+
+    def append(self, messages: list[Any], plan: transport.TransportPlan) -> None:
+        self.batches.append((messages, plan))
+        self.messages.extend(messages)
+        self.message_ids.update(message.id for message in messages)
+
+
+def _coalescable(plan: transport.TransportPlan) -> bool:
+    return (
+        plan.mode == "forwarded"
+        and plan.reply_to is None
+        and plan.body_prefix is None
+        and plan.quote_flattened is None
+    )
+
+
+def _references_buffered(messages, buffered_ids: set[int]) -> bool:
+    header = getattr(messages[0], "reply_to", None)
+    if header is None:
+        return False
+    return (
+        getattr(header, "reply_to_msg_id", None) in buffered_ids
+        or getattr(header, "reply_to_top_id", None) in buffered_ids
+    )
 
 
 async def sync_text(
@@ -305,9 +371,81 @@ class _Run:
         self.posts_waiting = False
         self.comments_stalled = clone_state.comments != Comments.ENABLED
         self.release_waiting = False
+        self._pending: _ForwardChunk | None = None
+
+    def _buffered_batches(self) -> int:
+        return len(self._pending.batches) if self._pending is not None else 0
 
     def limit_reached(self) -> bool:
-        return self.limit is not None and self.copied_batches >= self.limit
+        return (
+            self.limit is not None
+            and self.copied_batches + self._buffered_batches() >= self.limit
+        )
+
+    async def flush_forwards(self) -> None:
+        """Send any buffered forwarded batches in one ``ForwardMessagesRequest``.
+
+        When ``--max-runtime`` has already expired, drops the unsent buffer
+        instead of issuing a late RPC so the next run picks them up cleanly.
+        If Telegram rejects a coalesced multi-batch with a non-transient
+        ``RPCError``, falls back to sending each logical batch on its own.
+        """
+        chunk = self._pending
+        self._pending = None
+        if chunk is None or pace.exhausted():
+            return
+        if len(chunk.batches) == 1:
+            sub_messages, sub_plan = chunk.batches[0]
+            await self._send_one(
+                sub_messages,
+                sub_plan,
+                chunk.leg,
+                chunk.source,
+                chunk.dest,
+                topic_dest=chunk.topic_dest,
+            )
+            return
+        coalesced_plan = transport.TransportPlan(
+            mode="forwarded",
+            reply_to=None,
+            reply_flattened=False,
+            needs_author=False,
+        )
+        try:
+            batch_copied, mode, _flattened, _quote = await clone_send.forward_batch(
+                self.send,
+                chunk.source,
+                chunk.dest,
+                chunk.leg,
+                chunk.messages,
+                coalesced_plan,
+                topic_dest=chunk.topic_dest,
+            )
+        except (*RUN_ABORTING_ERRORS, *TRANSIENT_ERRORS):
+            raise
+        except pace.CapReached as paused:
+            note(str(paused))
+            return
+        except telethon_errors.RPCError:
+            for sub_messages, sub_plan in chunk.batches:
+                if pace.exhausted():
+                    return
+                await self._send_one(
+                    sub_messages,
+                    sub_plan,
+                    chunk.leg,
+                    chunk.source,
+                    chunk.dest,
+                    topic_dest=chunk.topic_dest,
+                )
+            return
+        self.copied += batch_copied
+        self.transport_counts[mode] += batch_copied
+        self.reply_flattened += sum(
+            int(sub_plan.reply_flattened) for _, sub_plan in chunk.batches
+        )
+        self.copied_batches += len(chunk.batches)
+        self.progress.batch(batch_copied, mode)
 
     async def copy_legs(self) -> None:
         clone_state = self.clone_state
@@ -333,6 +471,7 @@ class _Run:
                 self.limit_reached,
                 self.resolve_ctx,
                 posts_exhausted=self.posts_exhausted,
+                flush=self.flush_forwards,
             )
             if self.posts_exhausted:
                 break
@@ -363,6 +502,7 @@ class _Run:
             if pace.exhausted():
                 break
             if isinstance(event, batching.ServiceSkip):
+                await self.flush_forwards()
                 await self._skip_service(event)
                 continue
             if self.release_waiting:
@@ -375,6 +515,7 @@ class _Run:
                     comments_stalled=False,
                 )
                 if classified is not None and classified.kind == "deferred":
+                    await self.flush_forwards()
                     self.posts_waiting = True
                     break
             await self.copy_batch(
@@ -383,6 +524,7 @@ class _Run:
             ran += 1
             if max_batches is not None and ran >= max_batches:
                 break
+        await self.flush_forwards()
         return ran
 
     async def _skip_service(self, event) -> None:
@@ -417,6 +559,7 @@ class _Run:
             if (kind := fidelity.unsupported_kind(message)) is not None
         ]
         if unsupported:
+            await self.flush_forwards()
             self.skipped_unsupported.extend(unsupported)
             leg.cursor = messages[-1].id
             state.save(clone_state)
@@ -426,6 +569,11 @@ class _Run:
                     f"{item['kind']}"
                 )
             return
+        if self._pending is not None and (
+            self._pending.leg.kind != leg.kind
+            or _references_buffered(messages, self._pending.message_ids)
+        ):
+            await self.flush_forwards()
         await self.progress.resolve_total(tg, source)
         plan = transport.decide(
             messages,
@@ -435,6 +583,7 @@ class _Run:
             posts_exhausted=self.posts_exhausted,
         )
         if plan.mode == "deferred":
+            await self.flush_forwards()
             return
         plan = await quotes.resolve(
             messages,
@@ -456,6 +605,37 @@ class _Run:
                 self.counters,
                 account_alias=self.account_alias,
             )
+        if _coalescable(plan):
+            drop_author = clone_send.drops_author(leg, messages)
+            if self._pending is not None and not self._pending.accepts(
+                leg, drop_author, topic_dest, len(messages)
+            ):
+                await self.flush_forwards()
+            if len(messages) >= clone_send.FORWARD_BATCH_MAX:
+                await self._send_one(
+                    list(messages), plan, leg, source, dest, topic_dest=topic_dest
+                )
+                return
+            if self._pending is None:
+                self._pending = _ForwardChunk(
+                    leg=leg,
+                    source=source,
+                    dest=dest,
+                    drop_author=drop_author,
+                    topic_dest=topic_dest,
+                )
+            self._pending.append(list(messages), plan)
+            if len(self._pending.messages) >= clone_send.FORWARD_BATCH_MAX:
+                await self.flush_forwards()
+            return
+        await self.flush_forwards()
+        await self._send_one(
+            list(messages), plan, leg, source, dest, topic_dest=topic_dest
+        )
+
+    async def _send_one(
+        self, messages, plan, leg: legs.AnyLeg, source, dest, *, topic_dest=None
+    ) -> None:
         try:
             sent = await quotes.send_with_degrade(
                 lambda active_plan: clone_send.forward_batch(
