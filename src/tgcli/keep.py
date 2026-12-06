@@ -84,6 +84,11 @@ def release_path(name: str) -> Path:
     return state_dir() / "keep" / f"{name}.release"
 
 
+def shim_meta_path() -> Path:
+    """Routing metadata written by `tg-serve` for the native C shim."""
+    return state_dir() / "keep" / "shim.meta"
+
+
 def fingerprint() -> str:
     """Identifies the installed code, so an updated `tg` retires an old keeper."""
     root = Path(__file__).parent
@@ -397,3 +402,7 @@ def entrypoint() -> None:
     from tgcli import cli
 
     cli.entrypoint()
+
+
+if __name__ == "__main__":
+    entrypoint()
