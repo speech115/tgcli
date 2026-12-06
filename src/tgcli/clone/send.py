@@ -87,7 +87,7 @@ def _body_text(message, author, plan) -> tuple[str, list | None]:
     return quote_fallback.apply_body(message, author, plan)
 
 
-FORWARD_BATCH_MAX = 50
+FORWARD_BATCH_MAX = 100
 ALBUM_MEDIA_CONCURRENCY = 3
 
 

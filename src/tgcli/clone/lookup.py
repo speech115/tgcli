@@ -8,7 +8,9 @@ here so `commands/clone.py` stays the decisions and this stays the search.
 
 from __future__ import annotations
 
-from tgcli.clone import state
+from typing import Any
+
+from tgcli.clone import state, statedb
 from tgcli.errors import PolicyError
 
 
@@ -44,6 +46,17 @@ def slot_ids() -> set[str]:
     if not directory.exists():
         return set()
     return {path.stem for path in directory.glob("*.db")}
+
+
+def loaded_meta() -> list[dict[str, Any]]:
+    """Lightweight meta rows for every readable clone without loading map tables."""
+    rows: list[dict[str, Any]] = []
+    for clone_id in slot_ids():
+        try:
+            rows.append(statedb.load_meta(state.path_for(clone_id)))
+        except PolicyError:
+            continue
+    return rows
 
 
 def loaded_states() -> list[state.CloneState]:

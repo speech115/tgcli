@@ -550,3 +550,105 @@ async def test_windowed_download_multi_conn_falls_back_on_cdn_redirect(
         bytes([65 + idx]) * transfer.CHUNK_SIZE for idx in range(total_chunks)
     )
     assert part.read_bytes() == expected
+
+
+@pytest.mark.asyncio
+async def test_upload_parts_uses_multi_conn_sender_pool_and_transfer_pool_reuses(
+    tmp_path, monkeypatch
+):
+    total_chunks = 6
+    total_size = total_chunks * transfer.CHUNK_SIZE
+    src = tmp_path / "big.bin"
+    src.write_bytes(b"Z" * total_size)
+    part1 = tmp_path / "d1.part"
+    part2 = tmp_path / "d2.part"
+    doc = types.Document(
+        id=202,
+        access_hash=88,
+        file_reference=b"ref",
+        date=None,
+        mime_type="video/mp4",
+        size=total_size,
+        dc_id=2,
+        attributes=[],
+    )
+    media_obj = types.MessageMediaDocument(document=doc)
+    opened: list[object] = []
+
+    class PoolSender:
+        def __init__(self, idx: int):
+            self.idx = idx
+            self.gets: list[int] = []
+            self.puts: list[int] = []
+            self.disconnected = False
+
+        async def send(self, request):
+            if isinstance(request, functions.upload.GetFileRequest):
+                self.gets.append(request.offset)
+                return types.upload.File(
+                    type=types.storage.FileMp4(),
+                    mtime=0,
+                    bytes=b"D" * transfer.CHUNK_SIZE,
+                )
+            if isinstance(
+                request,
+                (
+                    functions.upload.SaveFilePartRequest,
+                    functions.upload.SaveBigFilePartRequest,
+                ),
+            ):
+                self.puts.append(request.file_part)
+                return True
+            raise AssertionError(f"unexpected request {request}")
+
+        async def disconnect(self):
+            self.disconnected = True
+
+    async def fake_open(tg, dc_id: int):
+        assert dc_id == 2
+        sender = PoolSender(len(opened))
+        opened.append(sender)
+        return sender
+
+    class DummyTg:
+        session = type("S", (), {"dc_id": 2})()
+
+        async def __call__(self, request):
+            raise AssertionError("large upload must use multi-conn DC senders")
+
+    monkeypatch.setattr(transfer, "MULTI_CONN_THRESHOLD", 2 * transfer.CHUNK_SIZE)
+    monkeypatch.setattr(transfer, "_supports_multi_conn", lambda _tg: True)
+    monkeypatch.setattr(transfer, "_open_dc_sender", fake_open)
+    tg = DummyTg()
+
+    async with transfer.transfer_pool(tg):
+        assert (
+            await transfer.download_resumable_windowed(
+                tg,
+                media_obj,
+                part1,
+                offset=0,
+                size=total_size,
+                parallel=3,
+                checkpoint=lambda _: None,
+            )
+            == total_size
+        )
+        assert (
+            await transfer.download_resumable_windowed(
+                tg,
+                media_obj,
+                part2,
+                offset=0,
+                size=total_size,
+                parallel=3,
+                checkpoint=lambda _: None,
+            )
+            == total_size
+        )
+        handle = await transfer.upload_parts(tg, src, parallel=3)
+        assert len(opened) == 3
+        assert all(not s.disconnected for s in opened)
+        assert sum(len(s.puts) for s in opened) == handle.parts
+
+    assert all(s.disconnected for s in opened)

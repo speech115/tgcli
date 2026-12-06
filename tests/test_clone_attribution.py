@@ -182,3 +182,35 @@ def test_forwarded_author_of_uses_message_forward_chat_when_get_entity_refuses()
     )
     text, _ = attribution.prefixed("body", None, author)
     assert text.startswith("Переслано от Комьюнити Арсена Маркаряна\n\n")
+
+
+def test_author_of_and_forwarded_author_of_use_hydrated_entities_without_rpc():
+    class NoRpcClient:
+        async def get_entity(self, peer):
+            raise AssertionError(f"unexpected get_entity RPC for {peer}")
+
+    sender = types.User(id=77, first_name="Nina", username="nina")
+    msg = SimpleNamespace(
+        from_id=types.PeerUser(77),
+        sender_id=77,
+        sender=sender,
+        out=False,
+    )
+    me = types.User(id=1, first_name="Me")
+    source = SimpleNamespace(id=500, megagroup=True)
+    cache: dict = {}
+    author = asyncio.run(attribution.author_of(NoRpcClient(), source, msg, me, cache))
+    assert author == attribution.Author(text="Nina (@nina)")
+    assert cache[("user", 77)] is sender
+
+    class Forward:
+        async def get_chat(self):
+            return SimpleNamespace(id=999, title="Origin", username=None, usernames=[])
+
+        async def get_sender(self):
+            return None
+
+    fwd = _fwd_message(from_id=types.PeerChannel(channel_id=999))
+    fwd.forward = Forward()
+    fwd_author = asyncio.run(attribution.forwarded_author_of(NoRpcClient(), fwd, {}))
+    assert fwd_author == attribution.Author(text="Origin", lead=FORWARD_LEAD)

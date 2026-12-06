@@ -79,7 +79,16 @@ async def destination_group(tg, peer_id: int):
     return group
 
 
-async def adopt(tg, mutate, marker_candidates, marker, recorded_peer_id, on_create):
+async def adopt(
+    tg,
+    mutate,
+    marker_candidates,
+    marker,
+    recorded_peer_id,
+    on_create,
+    *,
+    fresh_marker: bool = False,
+):
     """The recorded peer, else the single marker-matched group, else a fresh
     one. Same marker discipline as the destination channel."""
     if recorded_peer_id is not None:
@@ -87,7 +96,10 @@ async def adopt(tg, mutate, marker_candidates, marker, recorded_peer_id, on_crea
             return await tg.get_entity(types.PeerChannel(recorded_peer_id))
         except PEER_UNAVAILABLE:
             raise PolicyError("clone discussion group is unavailable") from None
-    valid, wrong_shape = await marker_candidates(marker, is_discussion_destination)
+    valid: list = []
+    wrong_shape: list = []
+    if not fresh_marker:
+        valid, wrong_shape = await marker_candidates(marker, is_discussion_destination)
     if len(valid) + len(wrong_shape) > 1:
         raise PolicyError("clone discussion marker matched multiple groups")
     if wrong_shape:

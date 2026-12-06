@@ -124,7 +124,14 @@ async def copy_profile(tg, source, destination, account_alias, clone_state):
 
 
 async def init_discussion(
-    tg, destination, clone_state, full_chat, account_alias, clone_id
+    tg,
+    destination,
+    clone_state,
+    full_chat,
+    account_alias,
+    clone_id,
+    *,
+    fresh_marker: bool = False,
 ) -> None:
     """Create/adopt and link the destination discussion group before any post.
     An unreadable source group is not an error: the clone stays posts-only and
@@ -175,6 +182,7 @@ async def init_discussion(
         lambda: safety.append_audit(
             "clone-init-discussion-create", account_alias, {"clone_id": clone_id}
         ),
+        fresh_marker=fresh_marker,
     )
     if not discussion.is_discussion_destination(group):
         raise PolicyError("clone discussion group is not a private owned megagroup")
