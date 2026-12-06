@@ -119,6 +119,9 @@ async def reupload_batch(
     downloads = {}
     for message in messages:
         if _has_media(message):
+            if (cached := reupload.cached_download(message, cache)) is not None:
+                downloads[message.id] = cached
+                continue
             await run.paces.media.wait()
             downloads[message.id] = await reupload.download_for_reupload(
                 tg, message, cache, run.progress

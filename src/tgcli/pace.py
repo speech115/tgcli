@@ -57,25 +57,14 @@ class Pace:
             await self._sleep(start - now)
 
     async def call[T](self, send: Callable[[], Awaitable[T]]) -> T:
-        """Let ``send()`` through, and resend it once after a short flood.
+        """Space ``send()`` and invoke it once.
 
-        A FloodWait means Telegram did not run the request, so sending it
-        again cannot duplicate it; a timeout or a 500 could, and propagates.
-        A second flood, or one past the threshold or the `--max-runtime`
-        cap, propagates unchanged.
+        Short FloodWait retries live in one place: ``Client._call`` (for
+        mutation-safe clients) or Telethon's ``flood_sleep_threshold`` (for
+        read clients). Retrying here too would stack a second retry loop on
+        top of ``Client._call`` and amplify flood retries.
         """
-        from tgcli.tg_errors import FLOOD_ERRORS
-
         await self.wait()
-        try:
-            return await send()
-        except FLOOD_ERRORS as flood:
-            left = remaining()
-            if flood.seconds > FLOOD_SLEEP_THRESHOLD or (
-                left is not None and flood.seconds > left
-            ):
-                raise
-            await self._sleep(flood.seconds)
         return await send()
 
 

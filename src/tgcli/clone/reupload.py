@@ -197,9 +197,9 @@ def resume_offset(part: Path, size: int, media_id: int | None) -> int:
     return kept
 
 
-async def download_for_reupload(tg, message, workdir: Path, progress=None) -> Path:
+def cached_download(message, workdir: Path) -> Path | None:
+    """Completed on-disk download matching ``message``'s size, or None."""
     target = workdir / f"src-{message.id}"
-    marker = complete_marker(target)
     size = media_byte_size(message)
     cached = completed_download(target)
     if (
@@ -209,6 +209,16 @@ async def download_for_reupload(tg, message, workdir: Path, progress=None) -> Pa
         and cached.stat().st_size == size
     ):
         return cached
+    return None
+
+
+async def download_for_reupload(tg, message, workdir: Path, progress=None) -> Path:
+    if (hit := cached_download(message, workdir)) is not None:
+        return hit
+    target = workdir / f"src-{message.id}"
+    marker = complete_marker(target)
+    size = media_byte_size(message)
+    cached = completed_download(target)
     if cached is not None:
         cached.unlink(missing_ok=True)
     target.unlink(missing_ok=True)

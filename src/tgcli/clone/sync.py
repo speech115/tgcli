@@ -204,9 +204,12 @@ async def _sync_slot(
     clone_state, destination, warned_unstarted = await _open_slot(
         tg, source, me, source_entity, source_kind
     )
-    run = _Run(tg, clone_state, destination, source_entity, account_alias, me, limit)
-    await run.copy_legs()
-    return await _finish(run, warned_unstarted)
+    with state.writing(clone_state.clone_id):
+        run = _Run(
+            tg, clone_state, destination, source_entity, account_alias, me, limit
+        )
+        await run.copy_legs()
+        return await _finish(run, warned_unstarted)
 
 
 async def _open_slot(tg, source, me, source_entity, source_kind):

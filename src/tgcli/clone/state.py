@@ -469,6 +469,14 @@ def supersede(clone_id: str, sidecars: tuple[Path, ...] = ()) -> list[Path]:
     return statedb.archive_paths(db_path, wal, shm, *sidecars)
 
 
+@contextmanager
+def writing(clone_id: str) -> Generator[None]:
+    """Hold one SQLite writer connection open across saves for ``clone_id``."""
+    ensure_clones_dir()
+    with statedb.open_writer(path_for(clone_id)):
+        yield
+
+
 def save(state: CloneState) -> None:
     """Persist the meta row and every pending map write in one transaction."""
     ensure_clones_dir()
