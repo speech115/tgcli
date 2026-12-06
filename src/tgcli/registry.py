@@ -192,6 +192,13 @@ COMMANDS: dict[str, Command] = {
         mutation_safe=_always,
         prepare=preflight.limit("clone sync"),
     ),
+    "clone verify": Command(
+        kind="read",
+        needs="network",
+        run=_handler("clone_verify"),
+        deadline=None,
+        prepare=preflight.limit("clone verify"),
+    ),
     "doctor": Command(kind="local-read", needs="config", run=_handler("doctor")),
     "status": Command(kind="local-read", needs="config", run=_handler("status")),
     "events tail": Command(

@@ -12,6 +12,7 @@ from tgcli.parser import build_parser
 from tgcli.registry import COMMANDS
 
 READS = {
+    "clone verify",
     "dialogs",
     "info",
     "media download",

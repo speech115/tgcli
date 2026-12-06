@@ -385,6 +385,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="delete destination copies when source messages are deleted "
         "(default keeps deleted messages as an archive)",
     )
+    p_clone_verify = clone_sub.add_parser("verify", parents=[global_flags])
+    p_clone_verify.add_argument("source", help="source channel, supergroup, or dialog")
+    p_clone_verify.add_argument(
+        "--limit",
+        type=int,
+        help="verify only the most recent N messages per leg",
+    )
 
     p_events = sub.add_parser(
         "events",
