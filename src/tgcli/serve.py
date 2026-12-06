@@ -49,6 +49,7 @@ from tgcli import (
     keep as keep_mod,
     loop,
     output,
+    pace,
     registry,
     safety,
     session,
@@ -685,6 +686,7 @@ class Listener:
         self._tg: Any = None
         self._transcribe_thread: threading.Thread | None = None
         self._syncing = False
+        self._deny_chats: frozenset[int] | None = None
         self.guard = threading.Lock()
         self._push_lock: asyncio.Lock | None = None
         self._push_lock_loop: asyncio.AbstractEventLoop | None = None
@@ -739,8 +741,12 @@ class Listener:
                         self.clone_pending_edits.setdefault(source_ref, []).append(
                             update.message
                         )
-        if self.event_bus is not None:
-            normalized = events_mod.normalize_update(self.alias, update)
+        if self.event_bus is not None and not safety.readonly_env():
+            if self._deny_chats is None:
+                self._deny_chats = safety.denied_peers()
+            normalized = events_mod.normalize_update(
+                self.alias, update, deny_chats=self._deny_chats
+            )
             if normalized is not None:
                 stored = await asyncio.to_thread(
                     self.event_bus.store.append, normalized
@@ -852,8 +858,21 @@ class Listener:
                 for source_ref in dirty_sources:
                     edits = pending_edits.get(source_ref)
                     if edits and self._tg is not None:
+                        if safety.readonly_env() or safety.no_send_env():
+                            output.note(
+                                f"listen: clone live edit sync {source_ref} "
+                                "blocked by readonly/no-send"
+                            )
+                            continue
                         from tgcli.clone import sync as clone_sync_mod
 
+                        pace.reset(float(CLONE_SYNC_RUNTIME))
+                        prev_retries = getattr(self._tg, "_request_retries", None)
+                        prev_flood = getattr(self._tg, "flood_sleep_threshold", None)
+                        if prev_retries is not None:
+                            self._tg._request_retries = 0
+                        if prev_flood is not None:
+                            self._tg.flood_sleep_threshold = 0
                         try:
                             loop.run(
                                 clone_sync_mod.sync_text(
@@ -868,6 +887,11 @@ class Listener:
                             output.note(
                                 f"listen: clone live edit sync {source_ref}: {exc}"
                             )
+                        finally:
+                            if prev_retries is not None:
+                                self._tg._request_retries = prev_retries
+                            if prev_flood is not None:
+                                self._tg.flood_sleep_threshold = prev_flood
                     result = invoke([*argv, "clone", "sync", source_ref], self.parser)
                     if result["exit_code"] != 0:
                         output.note(

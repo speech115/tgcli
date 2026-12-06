@@ -191,11 +191,18 @@ def handle_channel_rpc(request: dict[str, Any]) -> dict[str, Any] | None:
     method = request.get("method")
     req_id = request.get("id")
     if method == "initialize":
+        params = request.get("params")
+        requested_version = (
+            params.get("protocolVersion")
+            if isinstance(params, dict)
+            and isinstance(params.get("protocolVersion"), str)
+            else None
+        )
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
-                "protocolVersion": "2025-11-25",
+                "protocolVersion": requested_version or "2025-11-25",
                 "capabilities": {"experimental": {"claude/channel": {}}},
                 "serverInfo": {"name": "tgcli-channel", "version": "1.0.0"},
             },
@@ -228,18 +235,7 @@ def channel(args: Any) -> dict[str, Any]:
         if "event_id" in frame and "name" in frame:
             emit(channel_notification(frame))
 
-    pump = threading.Thread(
-        target=_stream_socket,
-        kwargs={
-            "since_seq": store.latest_seq(),
-            "filt": filt,
-            "on_frame": forward,
-            "stop_event": stop,
-        },
-        name="tg-channel-pump",
-        daemon=True,
-    )
-    pump.start()
+    pump: threading.Thread | None = None
     try:
         for line in sys.stdin:
             if not line.strip():
@@ -253,7 +249,21 @@ def channel(args: Any) -> dict[str, Any]:
             reply = handle_channel_rpc(req)
             if reply is not None:
                 emit(reply)
+            if req.get("method") == "initialize" and pump is None:
+                pump = threading.Thread(
+                    target=_stream_socket,
+                    kwargs={
+                        "since_seq": store.latest_seq(),
+                        "filt": filt,
+                        "on_frame": forward,
+                        "stop_event": stop,
+                    },
+                    name="tg-channel-pump",
+                    daemon=True,
+                )
+                pump.start()
     finally:
         stop.set()
-        pump.join(timeout=2)
+        if pump is not None:
+            pump.join(timeout=2)
     return {}

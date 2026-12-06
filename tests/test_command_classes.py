@@ -32,9 +32,7 @@ LOCAL_READS = {
     "clone status",
     "doctor",
     "events channel",
-    "events dlq",
     "events tail",
-    "events webhook",
     "status",
 }
 GATED_WRITES = {
@@ -50,6 +48,14 @@ GATED_WRITES = {
     "clone sync": ["clone", "sync", "@chat"],
     "delete": ["delete", "@chat", "1"],
     "edit": ["edit", "@chat", "1", "hi"],
+    "events dlq": ["events", "dlq", "--replay"],
+    "events webhook": [
+        "events",
+        "webhook",
+        "--url",
+        "https://example.com/hook",
+        "--once",
+    ],
     "forward": ["forward", "@chat", "1", "@other"],
     "send": ["send", "@chat", "hi"],
     "setup": ["setup"],
