@@ -152,19 +152,38 @@ def checkpoint_lock(state_path: Path, label: str) -> Generator[None]:
     `download_resumable` appends to the shared `.part` file, so two runs
     resuming one source would interleave their chunks, record an offset past
     the media size, and wedge every later run at that offset. Never waits:
-    the other run may be a long transfer. The `.lock` file holds no state.
+    the other run may be a long transfer. Verifies `(st_dev, st_ino)` after
+    locking so unlinking the lock file upon completion cannot let two callers
+    lock different inodes for the same checkpoint.
     """
     ensure_parent_dir(state_path)
     lock = state_path.with_suffix(".lock")
-    with os.fdopen(os.open(lock, os.O_WRONLY | os.O_CREAT, 0o600), "w") as handle:
+    while True:
+        handle = os.fdopen(os.open(lock, os.O_WRONLY | os.O_CREAT, 0o600), "w")
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            handle.close()
             raise DownloadBusyError(
                 f"media download of {label} is already running in another "
                 "tg process; retry when it finishes"
             ) from None
+        try:
+            fd_stat = os.fstat(handle.fileno())
+            path_stat = os.stat(lock)
+            same = (fd_stat.st_dev, fd_stat.st_ino) == (
+                path_stat.st_dev,
+                path_stat.st_ino,
+            )
+        except FileNotFoundError:
+            same = False
+        if same:
+            break
+        handle.close()
+    try:
         yield
+    finally:
+        handle.close()
 
 
 def keep_proven_bytes(part: Path, offset: object) -> int | None:

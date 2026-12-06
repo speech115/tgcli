@@ -184,3 +184,36 @@ def test_media_download_album_rejects_bulk_flags_and_story_links(tmp_path, monke
         main(["media", "download", "@psiop", "3404", "--album", "--type", "photo"]) == 2
     )
     assert main(["media", "download", "https://t.me/psiop/s/12", "--album"]) == 2
+
+
+def test_checkpoint_lock_verifies_inode_after_flock(tmp_path, monkeypatch):
+    """Unlinking a completed lock cannot let two callers lock different inodes."""
+    import fcntl
+    import os
+
+    import pytest
+
+    from tgcli.transfer import DownloadBusyError, checkpoint_lock
+
+    state_path = tmp_path / "dl" / "item.json"
+    lock_path = state_path.with_suffix(".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.touch()
+
+    real_flock = fcntl.flock
+    unlinked_once = False
+
+    def unlink_before_first_lock(handle, op):
+        nonlocal unlinked_once
+        if not unlinked_once:
+            unlinked_once = True
+            lock_path.unlink(missing_ok=True)
+        return real_flock(handle, op)
+
+    monkeypatch.setattr(fcntl, "flock", unlink_before_first_lock)
+    with checkpoint_lock(state_path, "src:1"):
+        assert lock_path.exists()
+        with pytest.raises(DownloadBusyError):
+            with checkpoint_lock(state_path, "src:1"):
+                pass
+        assert os.stat(lock_path).st_ino > 0
