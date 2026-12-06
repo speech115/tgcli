@@ -3,37 +3,23 @@
 Each function here is the `run` of one entry in `tgcli.registry`. Local
 handlers take `(args)` or `(args, config)`; network handlers are coroutines
 taking `(tg, args, account)`. All of them return the result document.
+Imports stay local to each handler so offline commands never import Telethon.
 """
 
 from __future__ import annotations
 
 import os
 
-from tgcli import deadline, loop, output, preview_commit, safety
-from tgcli.clone import sync as sync_clone
-from tgcli.commands import (
-    accounts as accounts_cmd,
-    clone as clone_cmd,
-    dialogs as dialogs_cmd,
-    doctor as doctor_cmd,
-    export as export_cmd,
-    identity as identity_cmd,
-    info as info_cmd,
-    login as login_cmd,
-    media as media_cmd,
-    media_bulk,
-    read as read_cmd,
-    run as run_cmd,
-    search as search_cmd,
-    setup as setup_cmd,
-)
+from tgcli import deadline, loop, output, safety
 from tgcli.errors import PolicyError
 
 
 def clone_status(args) -> dict:
-    data = clone_cmd.list_clones(args.source)
+    from tgcli.clone import status as clone_status_mod
+
+    data = clone_status_mod.list_clones(args.source)
     for entry in data["clones"]:
-        if clone_cmd.half_initialized(entry):
+        if clone_status_mod.half_initialized(entry):
             output.note(
                 f"clone {entry['source']['id']} has comments enabled but no "
                 "linked discussion group; finish it with: tg clone init "
@@ -43,14 +29,20 @@ def clone_status(args) -> dict:
 
 
 def accounts_list(args, config) -> dict:
+    from tgcli.commands import accounts as accounts_cmd
+
     return accounts_cmd.list_accounts(config)
 
 
 def accounts_show(args, config) -> dict:
+    from tgcli.commands import accounts as accounts_cmd
+
     return accounts_cmd.show_account(config, args.alias)
 
 
 def accounts_remove(args, config) -> dict:
+    from tgcli.commands import accounts as accounts_cmd
+
     if args.confirm:
         safety.enforce_local_mutation_allowed(args.readonly)
     return accounts_cmd.remove_account(
@@ -63,6 +55,8 @@ def accounts_remove(args, config) -> dict:
 
 
 def accounts_login(args, config) -> dict:
+    from tgcli.commands import login as login_cmd
+
     if getattr(args, "continue_id", None):
         return loop.run(
             login_cmd.continue_login(
@@ -85,6 +79,8 @@ def accounts_login(args, config) -> dict:
 
 
 def setup(args) -> dict:
+    from tgcli.commands import setup as setup_cmd
+
     requested = args.alias or args.account or os.environ.get("TGCLI_ACCOUNT")
     args.account = setup_cmd.resolve_alias(requested)
     return deadline.run(
@@ -96,6 +92,8 @@ def setup(args) -> dict:
 
 
 def doctor(args, config) -> dict:
+    from tgcli.commands import doctor as doctor_cmd
+
     connect = bool(getattr(args, "connect", False))
     coro = doctor_cmd.run(config, args.account, connect=connect, readonly=args.readonly)
     if connect:
@@ -104,12 +102,16 @@ def doctor(args, config) -> dict:
 
 
 async def dialogs(tg, args, account) -> dict:
+    from tgcli.commands import dialogs as dialogs_cmd
+
     return await dialogs_cmd.fetch_dialogs(
         tg, limit=args.limit, unread_only=args.unread_only, kind=args.kind
     )
 
 
 async def read(tg, args, account) -> dict:
+    from tgcli.commands import read as read_cmd
+
     return await read_cmd.fetch_messages(
         tg,
         args.chat,
@@ -123,6 +125,8 @@ async def read(tg, args, account) -> dict:
 
 
 async def search(tg, args, account) -> dict:
+    from tgcli.commands import search as search_cmd
+
     if args.all:
         return await search_cmd.fetch_search_all(tg, args.query, limit=args.limit)
     return await search_cmd.fetch_search(
@@ -136,27 +140,37 @@ async def search(tg, args, account) -> dict:
 
 
 async def message(tg, args, account) -> dict:
+    from tgcli.commands import read as read_cmd
+
     return await read_cmd.fetch_message(
         tg, args.chat, args.message_id, context=args.context
     )
 
 
 async def info(tg, args, account) -> dict:
+    from tgcli.commands import info as info_cmd
+
     fetch = info_cmd.fetch_info_full if args.full else info_cmd.fetch_info
     return await fetch(tg, args.chat)
 
 
 async def resolve(tg, args, account) -> dict:
+    from tgcli.commands import identity as identity_cmd
+
     return await identity_cmd.resolve(tg, args.ref)
 
 
 async def media_manifest(tg, args, account) -> dict:
+    from tgcli.commands import media_bulk
+
     return await media_bulk.manifest(
         tg, args.source, kind=args.media_type, since=args.since, limit=args.limit
     )
 
 
 async def handshake(tg, args, account) -> dict:
+    from tgcli import preview_commit
+
     result = await preview_commit.dispatch(tg, args, account)
     if result is None:
         raise AssertionError(f"no handshake registered for {args.command}")
@@ -164,6 +178,8 @@ async def handshake(tg, args, account) -> dict:
 
 
 async def run(tg, args, account) -> dict:
+    from tgcli.commands import run as run_cmd
+
     return await run_cmd.run(
         tg,
         args.run_code,
@@ -174,6 +190,8 @@ async def run(tg, args, account) -> dict:
 
 
 async def export_messages(tg, args, account) -> dict:
+    from tgcli.commands import export as export_cmd
+
     return await export_cmd.export_messages(
         tg,
         args.chat,
@@ -186,12 +204,16 @@ async def export_messages(tg, args, account) -> dict:
 
 
 async def clone_sync(tg, args, account) -> dict:
+    from tgcli.clone import sync as sync_clone
+
     if args.all:
         return await sync_clone.sync_all(tg, account.alias, limit=args.limit)
     return await sync_clone.sync_text(tg, args.source, account.alias, limit=args.limit)
 
 
 async def media_download(tg, args, account) -> dict:
+    from tgcli.commands import media as media_cmd, media_bulk
+
     message_ids_raw = getattr(args, "message_ids", None)
     bulk = bool(
         message_ids_raw

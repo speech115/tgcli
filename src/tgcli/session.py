@@ -1,5 +1,7 @@
 """Session files, per-account locks, Telethon client lifecycle."""
 
+from __future__ import annotations
+
 import asyncio
 import fcntl
 import platform
@@ -7,16 +9,26 @@ import time
 from collections.abc import Generator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, TYPE_CHECKING, Any
 
-from telethon import TelegramClient, errors as telethon_errors
-
-from tgcli import __version__, cooldown, keep, pace
-from tgcli.client import Client
+from tgcli import __version__, keep, pace
 from tgcli.config import Account, validate_role_name
 from tgcli.errors import ConfigError
 from tgcli.output import note
 from tgcli.state_paths import create_private, ensure_state_dir, restrict_file, state_dir
+
+if TYPE_CHECKING:
+    from telethon import TelegramClient
+
+Client: Any = None
+
+
+def _client_factory() -> Any:
+    if Client is not None:
+        return Client
+    from tgcli.client import Client as real_client
+
+    return real_client
 
 
 def _role_stem(account: Account, role: str) -> str:
@@ -205,7 +217,7 @@ def client_identity() -> tuple[str, str, str]:
     return "tgcli", platform.system(), __version__
 
 
-def build_client(path: Path, api_id: int, api_hash: str, **extra: Any) -> Client:
+def build_client(path: Path, api_id: int, api_hash: str, **extra: Any) -> Any:
     """The one TelegramClient constructor: every client, login included.
 
     `raise_last_call_error=True`: see TRANSIENT_ERRORS.
@@ -219,12 +231,14 @@ def build_client(path: Path, api_id: int, api_hash: str, **extra: Any) -> Client
         "app_version": app_version,
         **extra,
     }
-    return Client(str(path), api_id, api_hash, **options)
+    return _client_factory()(str(path), api_id, api_hash, **options)
 
 
 def _make_client(
     path: Path, account: Account, *, mutation_safe: bool = False, updates: bool = False
 ) -> TelegramClient:
+    from tgcli import cooldown
+
     extra = {"receive_updates": updates, **(_NO_RESEND if mutation_safe else {})}
     tg = build_client(path, account.api_id, account.api_hash, **extra)
     tg._cooldown_path = cooldown.cooldown_path(path.stem)
@@ -272,6 +286,8 @@ async def _reuse(
     mutation_safe: bool,
     connect_lock: asyncio.Lock | None = None,
 ):
+    from telethon import errors as telethon_errors
+
     if not tg.is_connected():
         if connect_lock is not None:
             async with connect_lock:
@@ -310,6 +326,8 @@ async def client(
     role: str | None = None,
     updates: bool = False,
 ):
+    from telethon import errors as telethon_errors
+
     path = session_path(account, role)
     label = session_label(account, role)
     if path in _held:
