@@ -344,3 +344,179 @@ def test_daemon_holds_multiple_accounts_in_one_process(env, monkeypatch, capsys)
     assert result == [0]
     assert not keep.socket_path("main").exists()
     assert not keep.socket_path("spare").exists()
+
+
+def _init_archive_with_alice(env, monkeypatch, client) -> None:
+    install(monkeypatch, client)
+    assert cli.main(["--json", "archive", "init"]) == 0
+    conn = store_mod.connect(archive_cmd.db_path("main"))
+    try:
+        store_mod.upsert_sync_state(
+            conn,
+            7,
+            oldest_id=1,
+            newest_id=1,
+            more=False,
+            kind="user",
+            title="Alice",
+            username="alice",
+            chat_ref="@alice",
+            touch_sync=True,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_sequential_private_push_writes_archive_without_triggering_sync(
+    env, monkeypatch
+):
+    from tgcli.archive import changes_cursor
+
+    user = archive_user()
+    client = ArchiveClient(
+        me=archive_me(),
+        entities={"@alice": user, 7: user},
+        dialogs=[archive_dialog(user)],
+    )
+    _init_archive_with_alice(env, monkeypatch, client)
+    running = Running().start()
+    try:
+        wait_for(lambda: syncs(env) == 1, "no initial sync")
+        msg = types.Message(
+            id=10,
+            peer_id=types.PeerUser(7),
+            date=dt.datetime(2026, 1, 2, tzinfo=dt.UTC),
+            message="instant push",
+        )
+        push(client, types.UpdateNewMessage(message=msg, pts=10, pts_count=1))
+
+        conn = store_mod.connect(archive_cmd.db_path("main"))
+        try:
+            row = conn.execute(
+                "SELECT text FROM messages WHERE peer_id = 7 AND message_id = 10"
+            ).fetchone()
+            assert row is not None and row["text"] == "instant push"
+            cursor = changes_cursor.decode(
+                store_mod.read_account_sync(conn)["changes_cursor"]
+            )
+            assert cursor.pts == 10
+        finally:
+            conn.close()
+
+        push(client, types.UpdateNewMessage(message=msg, pts=10, pts_count=1))
+        time.sleep(0.2)
+        assert syncs(env) == 1
+
+        gap_msg = types.Message(
+            id=12,
+            peer_id=types.PeerUser(7),
+            date=dt.datetime(2026, 1, 2, tzinfo=dt.UTC),
+            message="after gap",
+        )
+        push(client, types.UpdateNewMessage(message=gap_msg, pts=15, pts_count=1))
+        wait_for(lambda: syncs(env) == 2, "pts gap must trigger archive sync")
+    finally:
+        running.stop(monkeypatch)
+
+
+def test_voice_push_writes_message_and_triggers_sync_for_media(env, monkeypatch):
+    user = archive_user()
+    client = ArchiveClient(
+        me=archive_me(),
+        entities={"@alice": user, 7: user},
+        dialogs=[archive_dialog(user)],
+    )
+    _init_archive_with_alice(env, monkeypatch, client)
+    running = Running().start()
+    try:
+        wait_for(lambda: syncs(env) == 1, "no initial sync")
+        doc = types.Document(
+            id=55,
+            access_hash=1,
+            file_reference=b"ref",
+            date=dt.datetime(2026, 1, 2, tzinfo=dt.UTC),
+            mime_type="audio/ogg",
+            size=1024,
+            dc_id=2,
+            attributes=[types.DocumentAttributeAudio(duration=3, voice=True)],
+        )
+        msg = types.Message(
+            id=11,
+            peer_id=types.PeerUser(7),
+            date=dt.datetime(2026, 1, 2, tzinfo=dt.UTC),
+            message="",
+            media=types.MessageMediaDocument(document=doc),
+        )
+        push(client, types.UpdateNewMessage(message=msg, pts=10, pts_count=1))
+
+        conn = store_mod.connect(archive_cmd.db_path("main"))
+        try:
+            row = conn.execute(
+                "SELECT message_id FROM messages WHERE peer_id = 7 AND message_id = 11"
+            ).fetchone()
+            assert row is not None
+        finally:
+            conn.close()
+        wait_for(lambda: syncs(env) == 2, "voice push must schedule media sync")
+    finally:
+        running.stop(monkeypatch)
+
+
+def test_in_scope_channel_push_writes_archive_without_sync(env, monkeypatch):
+    user = archive_user()
+    client = ArchiveClient(
+        me=archive_me(),
+        entities={"@alice": user, 7: user},
+        dialogs=[archive_dialog(user)],
+    )
+    _init_archive_with_alice(env, monkeypatch, client)
+    conn = store_mod.connect(archive_cmd.db_path("main"))
+    try:
+        store_mod.add_scope(
+            conn,
+            peer_id=CHANNEL,
+            kind="channel",
+            title="News",
+            username="news",
+            chat_ref="@news",
+        )
+        store_mod.upsert_sync_state(
+            conn,
+            CHANNEL,
+            oldest_id=1,
+            newest_id=4,
+            more=False,
+            kind="channel",
+            title="News",
+            username="news",
+            chat_ref="@news",
+            touch_sync=True,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    running = Running().start()
+    try:
+        wait_for(lambda: syncs(env) == 1, "no initial sync")
+        msg = types.Message(
+            id=5,
+            peer_id=types.PeerChannel(1234567890),
+            date=dt.datetime(2026, 1, 2, tzinfo=dt.UTC),
+            message="channel push",
+        )
+        push(client, types.UpdateNewChannelMessage(message=msg, pts=2, pts_count=1))
+        conn = store_mod.connect(archive_cmd.db_path("main"))
+        try:
+            row = conn.execute(
+                "SELECT text FROM messages WHERE peer_id = ? AND message_id = 5",
+                (CHANNEL,),
+            ).fetchone()
+            assert row is not None and row["text"] == "channel push"
+        finally:
+            conn.close()
+        time.sleep(0.2)
+        assert syncs(env) == 1
+    finally:
+        running.stop(monkeypatch)
