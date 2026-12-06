@@ -130,6 +130,14 @@ static bool buf_append_utf8(Buf *b, uint32_t cp) {
     return buf_append_bytes(b, out, n);
 }
 
+static void copy_str(char *dst, size_t dst_cap, const char *src) {
+    if (dst_cap == 0) return;
+    size_t n = strlen(src);
+    if (n >= dst_cap) n = dst_cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
 static void lowercase_copy(char *dst, size_t dst_cap, const char *src) {
     size_t i = 0;
     for (; src[i] != '\0' && i + 1 < dst_cap; i++) {
@@ -298,20 +306,20 @@ static bool load_shim_meta(const char *state_dir, ShimMeta *meta) {
             line[--len] = '\0';
         }
         if (strncmp(line, "fingerprint=", 12) == 0) {
-            snprintf(meta->fingerprint, sizeof(meta->fingerprint), "%s", line + 12);
+            copy_str(meta->fingerprint, sizeof(meta->fingerprint), line + 12);
         } else if (strncmp(line, "py_root=", 8) == 0) {
-            snprintf(meta->py_root, sizeof(meta->py_root), "%s", line + 8);
+            copy_str(meta->py_root, sizeof(meta->py_root), line + 8);
         } else if (strncmp(line, "python=", 7) == 0) {
-            snprintf(meta->python, sizeof(meta->python), "%s", line + 7);
+            copy_str(meta->python, sizeof(meta->python), line + 7);
         } else if (strncmp(line, "default=", 8) == 0) {
-            snprintf(meta->default_session, sizeof(meta->default_session), "%s", line + 8);
+            copy_str(meta->default_session, sizeof(meta->default_session), line + 8);
         } else if (strncmp(line, "alias:", 6) == 0 && meta->alias_count < 64) {
             char *eq = strchr(line + 6, '=');
             if (eq) {
                 *eq = '\0';
                 AliasEntry *e = &meta->aliases[meta->alias_count++];
-                snprintf(e->alias, sizeof(e->alias), "%s", line + 6);
-                snprintf(e->session, sizeof(e->session), "%s", eq + 1);
+                copy_str(e->alias, sizeof(e->alias), line + 6);
+                copy_str(e->session, sizeof(e->session), eq + 1);
             }
         }
     }
@@ -685,7 +693,7 @@ static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
         int rn = snprintf(sock_name, sizeof(sock_name), "%s@%s", session, role_lower);
         if (rn <= 0 || (size_t)rn >= sizeof(sock_name)) return -1;
     } else {
-        snprintf(sock_name, sizeof(sock_name), "%s", session);
+        copy_str(sock_name, sizeof(sock_name), session);
     }
 
     struct sockaddr_un addr;
@@ -702,7 +710,7 @@ static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
 
     char fp[256];
     if (!compute_fingerprint(meta_out->py_root, fp, sizeof(fp))) {
-        snprintf(fp, sizeof(fp), "%s", meta_out->fingerprint);
+        copy_str(fp, sizeof(fp), meta_out->fingerprint);
     }
     if (fp[0] == '\0') return -1;
 
