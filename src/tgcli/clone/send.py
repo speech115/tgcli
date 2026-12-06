@@ -6,6 +6,7 @@ reads as sync glue rather than transfer mechanics.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import shutil
 from dataclasses import dataclass, field
@@ -79,6 +80,7 @@ def _body_text(message, author, plan) -> tuple[str, list | None]:
 
 
 FORWARD_BATCH_MAX = 50
+ALBUM_MEDIA_CONCURRENCY = 3
 
 
 def drops_author(leg: AnyLeg, messages) -> bool:
@@ -127,16 +129,36 @@ async def reupload_batch(
                 f"source message(s) {source_ids}"
             )
     cache = reupload.ensure_cache_dir(run.clone_state)
-    downloads = {}
-    for message in messages:
-        if _has_media(message):
-            if (cached := reupload.cached_download(message, cache)) is not None:
-                downloads[message.id] = cached
-                continue
+    downloads: dict[int, Any] = {}
+    media_messages = [message for message in messages if _has_media(message)]
+
+    async def fetch_one(message, semaphore: asyncio.Semaphore | None = None) -> None:
+        if (cached := reupload.cached_download(message, cache)) is not None:
+            downloads[message.id] = cached
+            return
+        if semaphore is None:
             await run.paces.media.wait()
             downloads[message.id] = await reupload.download_for_reupload(
                 tg, message, cache, run.progress
             )
+            return
+        async with semaphore:
+            await run.paces.media.wait()
+            downloads[message.id] = await reupload.download_for_reupload(
+                tg, message, cache, run.progress
+            )
+
+    if len(media_messages) <= 1:
+        for message in media_messages:
+            await fetch_one(message)
+    else:
+        semaphore = asyncio.Semaphore(ALBUM_MEDIA_CONCURRENCY)
+        try:
+            async with asyncio.TaskGroup() as group:
+                for message in media_messages:
+                    group.create_task(fetch_one(message, semaphore))
+        except ExceptionGroup as eg:
+            raise eg.exceptions[0] from eg
     if not by_reference:
         run.audit("clone-sync-reupload", source_ids)
 
@@ -163,6 +185,7 @@ async def reupload_batch(
         plan,
         uploaded,
         overflow,
+        parallel_album=True,
     )
 
 
@@ -185,6 +208,8 @@ async def _send(
     plan,
     media_for,
     overflow,
+    *,
+    parallel_album: bool = False,
 ):
     """One SendMessage/SendMedia/SendMultiMedia for the batch; ``media_for``
     turns a source message into the InputMedia this send carries."""
@@ -211,21 +236,47 @@ async def _send(
                 media=await media_for(message, False),
             )
         return await _send_fitting_captions(run, request, messages, overflow)
-    multi_media = []
-    for index, (message, random_id) in enumerate(
-        zip(messages, random_ids, strict=True)
-    ):
+    for message in messages:
         if not _has_media(message):
             raise PolicyError(f"clone album item is not reconstructable: {message.id}")
-        text, entities = _body_text(message, author if index == 0 else None, plan)
-        multi_media.append(
-            types.InputSingleMedia(
-                media=await media_for(message, True),
+    if parallel_album:
+        prepared: list[types.InputSingleMedia | None] = [None] * len(messages)
+        semaphore = asyncio.Semaphore(ALBUM_MEDIA_CONCURRENCY)
+
+        async def build_item(index: int, message, random_id: int) -> None:
+            text, entities = _body_text(message, author if index == 0 else None, plan)
+            async with semaphore:
+                media = await media_for(message, True)
+            prepared[index] = types.InputSingleMedia(
+                media=media,
                 random_id=random_id,
                 message=text,
                 entities=entities,
             )
-        )
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                for index, (message, random_id) in enumerate(
+                    zip(messages, random_ids, strict=True)
+                ):
+                    group.create_task(build_item(index, message, random_id))
+        except ExceptionGroup as eg:
+            raise eg.exceptions[0] from eg
+        multi_media = [item for item in prepared if item is not None]
+    else:
+        multi_media = []
+        for index, (message, random_id) in enumerate(
+            zip(messages, random_ids, strict=True)
+        ):
+            text, entities = _body_text(message, author if index == 0 else None, plan)
+            multi_media.append(
+                types.InputSingleMedia(
+                    media=await media_for(message, True),
+                    random_id=random_id,
+                    message=text,
+                    entities=entities,
+                )
+            )
     request = functions.messages.SendMultiMediaRequest(
         peer=destination, multi_media=multi_media, reply_to=reply_to
     )

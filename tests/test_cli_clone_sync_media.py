@@ -192,6 +192,90 @@ def test_clone_sync_reuploads_document_thumb_for_pdf_preview(
     assert state.load(clone_state.clone_id).dest_for(2) == 2
 
 
+def test_clone_sync_uploads_cached_thumb_without_download_rpc(
+    config_env, monkeypatch, capsys
+):
+    """PhotoCachedSize already carries JPEG bytes; upload it without download_media."""
+    clone_state = seed_clone()
+    cached = types.PhotoCachedSize(type="m", w=160, h=160, bytes=b"\xff\xd8thumb")
+    client = CloneThumbClient(
+        [message(2, message="paper", media=document_media(thumbs=[cached]))],
+        protected=True,
+    )
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "@source", "--json"]) == 0
+
+    capsys.readouterr()
+    [request] = client.requests
+    assert client.thumb_downloads == []
+    assert isinstance(request.media.thumb, types.InputFile)
+    assert state.load(clone_state.clone_id).dest_for(2) == 2
+
+
+def test_clone_sync_reupload_album_overlaps_downloads_and_uploads_preserving_order(
+    config_env, monkeypatch, capsys
+):
+    """Protected album items download and upload concurrently without reordering."""
+    import asyncio
+
+    seed_clone()
+    items = [
+        message(
+            idx,
+            grouped_id=505,
+            message=f"item {idx}",
+            media=types.MessageMediaPhoto(photo=types.PhotoEmpty(id=idx)),
+        )
+        for idx in range(2, 7)
+    ]
+
+    class ConcurrentAlbumClient(CloneReuploadClient):
+        def __init__(self, messages):
+            super().__init__(messages, protected=True)
+            self.active_dl = 0
+            self.peak_dl = 0
+            self.active_ul = 0
+            self.peak_ul = 0
+
+        async def download_media(self, message, file=None):
+            self.active_dl += 1
+            self.peak_dl = max(self.peak_dl, self.active_dl)
+            await asyncio.sleep(0.01)
+            try:
+                return await super().download_media(message, file=file)
+            finally:
+                self.active_dl -= 1
+
+        async def __call__(self, request):
+            if isinstance(request, functions.messages.UploadMediaRequest):
+                self.active_ul += 1
+                self.peak_ul = max(self.peak_ul, self.active_ul)
+                await asyncio.sleep(0.01)
+                try:
+                    return await super().__call__(request)
+                finally:
+                    self.active_ul -= 1
+            return await super().__call__(request)
+
+    client = ConcurrentAlbumClient(items)
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "@source", "--json"]) == 0
+    capsys.readouterr()
+
+    assert client.peak_dl > 1
+    assert client.peak_ul > 1
+    [multi] = [
+        req
+        for req in client.requests
+        if isinstance(req, functions.messages.SendMultiMediaRequest)
+    ]
+    assert [entry.message for entry in multi.multi_media] == [
+        f"item {idx}" for idx in range(2, 7)
+    ]
+
+
 def test_clone_sync_continues_when_the_document_thumb_download_fails(
     config_env, monkeypatch, capsys
 ):
