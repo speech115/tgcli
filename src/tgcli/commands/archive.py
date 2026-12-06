@@ -13,6 +13,17 @@ from tgcli.config import Config, load_config, resolve_account
 from tgcli.errors import ConfigError, NotFoundError, PolicyError
 from tgcli.state_paths import private_dir
 
+TAKEOUT_MESSAGE_KWARGS = {"chats": True, "megagroups": True, "channels": True}
+
+
+def message_takeout(tg):
+    takeout_id = tg.session.takeout_id
+    if type(takeout_id) is int:
+        return tg.takeout()
+    if takeout_id is not None:
+        tg.session.takeout_id = None
+    return tg.takeout(**TAKEOUT_MESSAGE_KWARGS)
+
 
 def archive_root(config: Config | None = None) -> Path:
     cfg = config if config is not None else load_config()
@@ -198,7 +209,6 @@ async def backfill(
     """Arguments arrive normalized by `archive/preflight.py`."""
     from tgcli import pace
     from tgcli.archive import backfill as backfill_mod, sync as sync_mod
-    from tgcli.commands import export as export_mod
 
     me = await tg.get_me()
     path = db_path(alias, config)
@@ -243,7 +253,7 @@ async def backfill(
                 return result
 
             if takeout:
-                async with export_mod.message_takeout(tg) as history_client:
+                async with message_takeout(tg) as history_client:
                     data = await _run_history(history_client, 0)
                 data["takeout"] = True
             else:

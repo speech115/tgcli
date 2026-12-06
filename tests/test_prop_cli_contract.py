@@ -39,7 +39,7 @@ JOURNAL_KEYS = {
 }
 MARKER = "zqxjv"
 PHONE_CHARS = set("+0123456789 ()-.")
-OWN = (errors.TgcliError, errors.ExportError)
+OWN = (errors.TgcliError,)
 
 PHONES = st.builds(
     lambda head, rest: "+" + head + "".join(sep + digit for sep, digit in rest),

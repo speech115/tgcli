@@ -5,9 +5,6 @@
 command's properties up here instead of comparing `args.command`, so adding a
 command is one entry plus its handler. `tests/test_command_classes.py` fails
 the gate when a parser leaf has no entry or an entry has no leaf.
-
-Preview → commit writes keep their own registry (`preview_commit.HANDSHAKES`);
-their entry here routes to it.
 """
 
 from __future__ import annotations
@@ -15,7 +12,7 @@ from __future__ import annotations
 import argparse
 import importlib
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Literal
 
 from tgcli import preflight
@@ -39,15 +36,13 @@ class Command:
     """What one command needs from the lifecycle.
 
     kind: `read` asks Telegram, `local-read` touches neither Telegram nor
-      tgcli state, `write` changes either without a handshake, `handshake`
-      writes through preview → commit.
+      tgcli state, `write` changes Telegram or local state.
     needs: `none` runs `run(args)` before the config is loaded, `config` runs
       `run(args, config)`, `network` awaits `run(tg, args, account)` in one
       session.
     gate: the readonly gate preflight enforces when `gated(args)` holds —
-      `telegram` (readonly and TGCLI_NO_SEND) or `local` (readonly only).
-      `handshake` is enforced by `preview_commit` on the commit leg and
-      `handler` by the handler itself.
+      `telegram` (readonly and TGCLI_NO_SEND), `local` (readonly only), or
+      `handler` (enforced by the handler itself).
     deadline: the default `--timeout` (CONTRACT §1); None is no deadline.
     mutation_safe: open a session that never retries a request blind, for
       writes whose resend is not idempotent.
@@ -56,10 +51,10 @@ class Command:
       command owns stdout).
     """
 
-    kind: Literal["read", "local-read", "write", "handshake"]
+    kind: Literal["read", "local-read", "write"]
     needs: Literal["none", "config", "network"]
     run: Callable
-    gate: Literal["none", "telegram", "local", "handshake", "handler"] = "none"
+    gate: Literal["none", "telegram", "local", "handler"] = "none"
     gated: Predicate = _always
     deadline: float | None | Callable[[argparse.Namespace], float | None] = 60.0
     mutation_safe: Predicate = _never
@@ -112,13 +107,8 @@ def _read(run: Callable, **kwargs) -> Command:
     return Command(kind="read", needs="network", run=run, **kwargs)
 
 
-_HANDSHAKE = Command(
-    kind="handshake",
-    needs="network",
-    run=_handler("handshake"),
-    gate="handshake",
-    mutation_safe=_lazy("tgcli.preview_commit", "mutation_safe"),
-)
+def _write(run: Callable, **kwargs) -> Command:
+    return Command(kind="write", needs="network", run=run, gate="telegram", **kwargs)
 
 
 def _archive_write(run: Callable, **kwargs) -> Command:
@@ -191,24 +181,19 @@ COMMANDS: dict[str, Command] = {
     "clone status": Command(
         kind="local-read", needs="none", run=_handler("clone_status")
     ),
-    "clone init": replace(_HANDSHAKE, deadline=None),
-    "clone sync": Command(
-        kind="write",
-        needs="network",
-        run=_handler("clone_sync"),
-        gate="telegram",
+    "clone init": _write(
+        _handler("clone_init"),
+        deadline=None,
+        mutation_safe=_always,
+    ),
+    "clone sync": _write(
+        _handler("clone_sync"),
         deadline=None,
         mutation_safe=_always,
         prepare=preflight.limit("clone sync"),
     ),
     "doctor": Command(kind="local-read", needs="config", run=_handler("doctor")),
     "status": Command(kind="local-read", needs="config", run=_handler("status")),
-    "hook claude-code": Command(
-        kind="local-read",
-        needs="none",
-        run=_lazy("tgcli.claude_hook", "run"),
-        emit="none",
-    ),
     "setup": Command(
         kind="write",
         needs="none",
@@ -235,25 +220,10 @@ COMMANDS: dict[str, Command] = {
     "media download": _read(
         _handler("media_download"), deadline=None, prepare=preflight.bounds("since")
     ),
-    "export messages": _read(
-        _handler("export_messages"),
-        deadline=None,
-        prepare=preflight.limit("export messages"),
-    ),
-    "send": _HANDSHAKE,
-    "edit": _HANDSHAKE,
-    "delete": _HANDSHAKE,
-    "forward": _HANDSHAKE,
-    "run": Command(
-        kind="write",
-        needs="network",
-        run=_handler("run"),
-        gate="telegram",
-        gated=_flag("write"),
-        mutation_safe=_flag("write"),
-        prepare=preflight.prepare_run,
-        emit="none",
-    ),
+    "send": _write(_handler("send"), prepare=preflight.prepare_send),
+    "edit": _write(_handler("edit")),
+    "delete": _write(_handler("delete")),
+    "forward": _write(_handler("forward")),
 }
 
 

@@ -1,17 +1,12 @@
-"""Preview and replay the intentional Telegram send surface: new messages and
-forwards of existing ones."""
+"""Send new messages and forward existing ones."""
 
-import hashlib
-import json
 import mimetypes
-import tempfile
 from pathlib import Path
 
 from telethon.tl import functions, types
 
 from tgcli import chatref, confirm, markup, safety, transfer
 from tgcli.errors import NotFoundError, PolicyError
-from tgcli.messages import body_text, message_to_dict
 
 
 def _target_to_dict(entity) -> dict:
@@ -30,88 +25,6 @@ async def _input_peer(tg, chat: str, *, expected_peer_id: int | None = None):
         return await chatref.resolve_input(tg, chat, expected_peer_id=expected_peer_id)
     except ValueError:
         raise NotFoundError(f"dialog not found: {chat!r}") from None
-
-
-def _file_fingerprint(path: Path, snapshot: Path | None = None) -> tuple[int, str]:
-    digest = hashlib.sha256()
-    size = 0
-    with path.open("rb") as source:
-        destination = snapshot.open("xb") if snapshot is not None else None
-        try:
-            while chunk := source.read(1024 * 1024):
-                digest.update(chunk)
-                size += len(chunk)
-                if destination is not None:
-                    destination.write(chunk)
-        finally:
-            if destination is not None:
-                destination.close()
-    return size, digest.hexdigest()
-
-
-async def prepare(
-    tg,
-    chat: str,
-    text: str | None = None,
-    *,
-    reply_to: int | None = None,
-    file: str | None = None,
-    caption: str | None = None,
-    topic: int | None = None,
-    silent: bool = False,
-    fmt: str = "md",
-) -> dict:
-    path = None
-    if file is not None:
-        if text is not None:
-            raise PolicyError("send --file takes --caption, not positional text")
-        path = Path(file).expanduser()
-        if not path.is_file():
-            raise NotFoundError(f"file not found: {file}")
-        path = path.resolve()
-        file_size, file_sha256 = _file_fingerprint(path)
-        body = caption or ""
-    else:
-        if caption is not None:
-            raise PolicyError("send --caption requires --file")
-        if text is None:
-            raise PolicyError("send requires TEXT or --file")
-        file_size, file_sha256 = None, None
-        body = text
-
-    markup.render(body, fmt)
-    entity = await _entity(tg, chat)
-    payload = {
-        "kind": "send",
-        "chat": chat,
-        "text": body,
-        "format": fmt,
-        "file": str(path) if path else None,
-        "file_size": file_size,
-        "file_sha256": file_sha256,
-        "reply_to": reply_to,
-        "topic": topic,
-        "silent": silent,
-        "random_id": confirm.random_id(),
-        "to": _target_to_dict(entity),
-    }
-    if (to_peer_id := chatref.marked_peer_id(entity)) is not None:
-        payload["to_peer_id"] = to_peer_id
-    stored = safety.create_preview(payload)
-    keys = (
-        "preview_id",
-        "to",
-        "text",
-        "format",
-        "file",
-        "file_size",
-        "file_sha256",
-        "reply_to",
-        "topic",
-        "silent",
-        "expires_at",
-    )
-    return {key: stored[key] for key in keys}
 
 
 def _boxes(stream, end: int):
@@ -172,14 +85,14 @@ def _video_info(path: Path) -> tuple[float, int, int] | None:
 _STREAMABLE_VIDEO = frozenset({"video/mp4", "video/quicktime"})
 
 
-def _uploaded_media(uploaded, file: str, snapshot: Path):
+def _uploaded_media(uploaded, file: str, source: Path):
     mime = mimetypes.guess_type(file)[0] or "application/octet-stream"
     if mime in ("image/jpeg", "image/png"):
         return types.InputMediaUploadedPhoto(file=uploaded)
     attributes: list = [types.DocumentAttributeFilename(Path(file).name)]
     video = mime.startswith("video/")
     if video:
-        duration, w, h = _video_info(snapshot) or (0, 1, 1)
+        duration, w, h = _video_info(source) or (0, 1, 1)
         attributes.insert(
             0,
             types.DocumentAttributeVideo(
@@ -197,75 +110,95 @@ def _uploaded_media(uploaded, file: str, snapshot: Path):
     )
 
 
-def _verified_file_snapshot(payload: dict, directory: str) -> Path:
-    source = Path(payload["file"])
-    snapshot = Path(directory) / "upload"
-    try:
-        if not source.is_absolute():
-            raise PolicyError("preview file no longer matches the prepared file")
-        size, digest = _file_fingerprint(source, snapshot)
-        if size != payload.get("file_size") or digest != payload.get("file_sha256"):
-            raise PolicyError("preview file no longer matches the prepared file")
-    except OSError:
-        raise PolicyError("preview file no longer matches the prepared file") from None
-    return snapshot
-
-
-async def commit(tg, preview_id: str, payload: dict) -> dict:
-    peer = await _input_peer(
-        tg, payload["chat"], expected_peer_id=payload.get("to_peer_id")
-    )
-    random_id = payload["random_id"]
-    message, entities = markup.render(payload["text"], payload.get("format", "md"))
-    common = {
-        "peer": peer,
-        "message": message,
-        "entities": entities,
-        "random_id": random_id,
-        "silent": payload.get("silent") or None,
-        "reply_to": confirm.reply_header(payload.get("reply_to"), payload.get("topic")),
-    }
-    if payload.get("file"):
-        original_path = payload["file"]
-        snapshot_dir = tempfile.TemporaryDirectory(prefix="tgcli-send-")
-        try:
-            snapshot = _verified_file_snapshot(payload, snapshot_dir.name)
-            uploaded = await transfer.upload_parts(
-                tg,
-                snapshot,
-                parallel=transfer.CLONE_TRANSFER_PARALLEL,
-                file_name=Path(original_path).name,
-            )
-            request = functions.messages.SendMediaRequest(
-                **common, media=_uploaded_media(uploaded, original_path, snapshot)
-            )
-            sent = await confirm.send_confirmed(tg, request, random_id)
-        finally:
-            snapshot_dir.cleanup()
+async def send_message(
+    tg,
+    chat: str,
+    text: str | None = None,
+    *,
+    account: str,
+    reply_to: int | None = None,
+    file: str | None = None,
+    caption: str | None = None,
+    topic: int | None = None,
+    silent: bool = False,
+    fmt: str = "md",
+) -> dict:
+    path = None
+    if file is not None:
+        if text is not None:
+            raise PolicyError("send --file takes --caption, not positional text")
+        path = Path(file).expanduser()
+        if not path.is_file():
+            raise NotFoundError(f"file not found: {file}")
+        path = path.resolve()
+        body = caption or ""
     else:
-        request = functions.messages.SendMessageRequest(**common)
-        sent = await confirm.send_confirmed(tg, request, random_id)
-    return {"preview_id": preview_id, **sent}
+        if caption is not None:
+            raise PolicyError("send --caption requires --file")
+        if text is None:
+            raise PolicyError("send requires TEXT or --file")
+        body = text
 
-
-def content_fingerprint(message) -> str:
-    """What a forward would carry: its text, edit stamp and media identity."""
-    media = getattr(message, "media", None)
-    edit_date = getattr(message, "edit_date", None)
-    media_id = getattr(getattr(message, "photo", None), "id", None) or getattr(
-        getattr(message, "document", None), "id", None
+    message, entities = markup.render(body, fmt)
+    entity = await _entity(tg, chat)
+    peer = await _input_peer(tg, chat, expected_peer_id=chatref.marked_peer_id(entity))
+    random_id = confirm.random_id()
+    safety.append_audit(
+        "send",
+        account,
+        {"chat": chat, "to": _target_to_dict(entity), "random_id": random_id},
     )
-    parts = [
-        body_text(message),
-        edit_date.isoformat() if edit_date else None,
-        type(media).__name__ if media else None,
-        media_id,
-    ]
-    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+    reply_header = confirm.reply_header(reply_to, topic)
+    silent_flag = silent or None
+    if path is not None:
+        uploaded = await transfer.upload_parts(
+            tg,
+            path,
+            parallel=transfer.CLONE_TRANSFER_PARALLEL,
+            file_name=path.name,
+        )
+        request = functions.messages.SendMediaRequest(
+            peer=peer,
+            media=_uploaded_media(uploaded, str(path), path),
+            message=message,
+            entities=entities,
+            random_id=random_id,
+            silent=silent_flag,
+            reply_to=reply_header,
+        )
+    else:
+        request = functions.messages.SendMessageRequest(
+            peer=peer,
+            message=message,
+            entities=entities,
+            random_id=random_id,
+            silent=silent_flag,
+            reply_to=reply_header,
+        )
+    sent = await confirm.send_confirmed(tg, request, random_id)
+    safety.append_audit(
+        "send-result",
+        account,
+        {
+            "message_id": sent.get("message_id"),
+            "already_sent": sent.get("already_sent"),
+        },
+    )
+    result = {"to": _target_to_dict(entity), **sent}
+    if path is not None:
+        result["file_name"] = path.name
+    return result
 
 
-async def prepare_forward(
-    tg, from_chat: str, message_id: int, chat: str, *, copy: bool, silent: bool
+async def forward_message(
+    tg,
+    from_chat: str,
+    message_id: int,
+    chat: str,
+    *,
+    account: str,
+    copy: bool = False,
+    silent: bool = False,
 ) -> dict:
     source = await _entity(tg, from_chat)
     message = await tg.get_messages(source, ids=message_id)
@@ -276,64 +209,42 @@ async def prepare_forward(
             f"{from_chat!r} is protected: Telegram refuses to forward its messages"
         )
     destination = await _entity(tg, chat)
-    shown = message_to_dict(message, source)
-    payload = {
-        "kind": "forward",
-        "from_chat": from_chat,
-        "message_id": message_id,
-        "chat": chat,
-        "copy": copy,
-        "silent": silent,
-        "random_id": confirm.random_id(),
-        "from": _target_to_dict(source),
-        "to": _target_to_dict(destination),
-        "text": shown["text"],
-        "media_kind": shown["media_kind"],
-        "media_info": shown["media_info"],
-        "content_sha256": content_fingerprint(message),
-    }
-    if (from_peer_id := chatref.marked_peer_id(source)) is not None:
-        payload["from_peer_id"] = from_peer_id
-    if (to_peer_id := chatref.marked_peer_id(destination)) is not None:
-        payload["to_peer_id"] = to_peer_id
-    stored = safety.create_preview(payload)
-    keys = (
-        "preview_id",
-        "from",
-        "to",
-        "message_id",
-        "text",
-        "media_kind",
-        "media_info",
-        "copy",
-        "silent",
-        "expires_at",
+    source_peer = await _input_peer(
+        tg, from_chat, expected_peer_id=chatref.marked_peer_id(source)
     )
-    return {key: stored[key] for key in keys}
-
-
-async def commit_forward(tg, preview_id: str, payload: dict) -> dict:
-    random_id = payload["random_id"]
-    source = await _input_peer(
-        tg, payload["from_chat"], expected_peer_id=payload.get("from_peer_id")
+    destination_peer = await _input_peer(
+        tg, chat, expected_peer_id=chatref.marked_peer_id(destination)
     )
-    destination = await _input_peer(
-        tg, payload["chat"], expected_peer_id=payload.get("to_peer_id")
+    random_id = confirm.random_id()
+    safety.append_audit(
+        "forward",
+        account,
+        {
+            "from_chat": from_chat,
+            "message_id": message_id,
+            "chat": chat,
+            "random_id": random_id,
+        },
     )
-    if not payload.get("attempted"):
-        message = await tg.get_messages(source, ids=payload["message_id"])
-        if message is None:
-            raise NotFoundError(f"message not found: {payload['message_id']}")
-        if content_fingerprint(message) != payload.get("content_sha256"):
-            raise PolicyError("message changed since its preview; make a new preview")
-        safety.mark_attempted(preview_id)
     request = functions.messages.ForwardMessagesRequest(
-        from_peer=source,
-        id=[payload["message_id"]],
-        to_peer=destination,
+        from_peer=source_peer,
+        id=[message_id],
+        to_peer=destination_peer,
         random_id=[random_id],
-        silent=payload["silent"] or None,
-        drop_author=payload["copy"] or None,
+        silent=silent or None,
+        drop_author=copy or None,
     )
     sent = await confirm.send_confirmed(tg, request, random_id)
-    return {"preview_id": preview_id, **sent}
+    safety.append_audit(
+        "forward-result",
+        account,
+        {
+            "message_id": sent.get("message_id"),
+            "already_sent": sent.get("already_sent"),
+        },
+    )
+    return {
+        "from": _target_to_dict(source),
+        "to": _target_to_dict(destination),
+        **sent,
+    }

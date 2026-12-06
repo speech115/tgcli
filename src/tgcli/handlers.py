@@ -183,38 +183,70 @@ async def media_manifest(tg, args, account) -> dict:
     )
 
 
-async def handshake(tg, args, account) -> dict:
-    from tgcli import preview_commit
+async def send(tg, args, account) -> dict:
+    from tgcli.commands import send as send_cmd
 
-    result = await preview_commit.dispatch(tg, args, account)
-    if result is None:
-        raise AssertionError(f"no handshake registered for {args.command}")
-    return result
-
-
-async def run(tg, args, account) -> dict:
-    from tgcli.commands import run as run_cmd
-
-    return await run_cmd.run(
+    return await send_cmd.send_message(
         tg,
-        args.run_code,
-        account.alias,
-        argv=args.script_args,
-        write=args.write,
+        args.chat,
+        args.text,
+        account=account.alias,
+        reply_to=args.reply_to,
+        file=args.file,
+        caption=args.caption,
+        topic=args.topic,
+        silent=args.silent,
+        fmt=args.format or "md",
     )
 
 
-async def export_messages(tg, args, account) -> dict:
-    from tgcli.commands import export as export_cmd
+async def edit(tg, args, account) -> dict:
+    from tgcli.commands import mutate as mutate_cmd
 
-    return await export_cmd.export_messages(
+    return await mutate_cmd.edit_message(
         tg,
         args.chat,
-        args.output,
-        limit=args.limit,
-        after_id=getattr(args, "after_id", None),
-        append=bool(getattr(args, "append", False)),
-        resume=bool(getattr(args, "resume", False)),
+        args.message_id,
+        args.text,
+        account=account.alias,
+        fmt=args.format or "plain",
+    )
+
+
+async def delete(tg, args, account) -> dict:
+    from tgcli.commands import mutate as mutate_cmd
+
+    return await mutate_cmd.delete_message(
+        tg,
+        args.chat,
+        args.message_id,
+        account=account.alias,
+    )
+
+
+async def forward(tg, args, account) -> dict:
+    from tgcli.commands import send as send_cmd
+
+    return await send_cmd.forward_message(
+        tg,
+        args.from_chat,
+        args.message_id,
+        args.chat,
+        account=account.alias,
+        copy=args.copy,
+        silent=args.silent,
+    )
+
+
+async def clone_init(tg, args, account) -> dict:
+    from tgcli.commands import clone as clone_cmd
+
+    return await clone_cmd.init_clone(
+        tg,
+        args.source,
+        account.alias,
+        replace=args.replace,
+        no_comments=args.no_comments,
     )
 
 

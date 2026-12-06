@@ -36,10 +36,6 @@ class CommandTimeoutError(TgcliError):
     code = "TIMEOUT"
 
 
-class ExportError(TgcliError):
-    code = "RUNTIME"
-
-
 class PartialFailure(TgcliError):
     """Command produced a result document but should exit nonzero."""
 

@@ -166,7 +166,6 @@ def _swallowed_abort_errors(path: Path, relative: str) -> list[str]:
 
 STREAM_WRITE_ALLOWLIST = frozenset(
     {
-        "src/tgcli/claude_hook.py",
         "src/tgcli/output.py",
         "src/tgcli/cli.py",
         "src/tgcli/keep.py",

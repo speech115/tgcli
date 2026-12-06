@@ -291,7 +291,7 @@ async def _open_slot(tg, source, me, source_entity, source_kind):
     if clone_state.comments == Comments.ENABLED and not clone_state.discussion_linked:
         raise PolicyError(
             "clone discussion group is not linked yet; finish the clone with: "
-            f"tg clone init {source} (then --commit the preview it prints)"
+            f"tg clone init {source}"
         )
     warned_unstarted = clone_progress.comments_unstarted(clone_state)
     destination = await resolve.resolve_destination(tg, clone_state.destination_peer_id)

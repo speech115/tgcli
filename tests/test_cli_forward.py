@@ -8,7 +8,6 @@ from telethon.tl import functions, types
 from tests.conftest import FakeClient, make_session_fake, ns
 from tgcli import safety
 from tgcli.cli import main
-from tgcli.commands import send as send_cmd
 
 SAMPLE = """
 default_account = "main"
@@ -91,90 +90,15 @@ def make_client(*, protected=False, outcomes=(), messages=None):
     )
 
 
-def forward_preview(*, copy=False, silent=False, random_id=123, chat="@alice"):
-    return safety.create_preview(
-        {
-            "kind": "forward",
-            "from_chat": "@chan",
-            "message_id": 42,
-            "chat": chat,
-            "copy": copy,
-            "silent": silent,
-            "random_id": random_id,
-            "from": {"id": 5, "name": "Chan"},
-            "to": {"id": 7, "name": "Alice"},
-            "text": "Q3 report",
-            "media_kind": "document",
-            "media_info": None,
-            "content_sha256": send_cmd.content_fingerprint(make_report()),
-        }
-    )
-
-
-def test_forward_preview_shows_what_moves_where_without_forwarding(
-    config_env, monkeypatch, capsys
-):
+def test_forward_sends_one_forward_request_and_audits(config_env, monkeypatch, capsys):
     client = make_client()
     make_session_fake(monkeypatch, client)
 
-    assert main(["forward", "@chan", "42", "@alice", "--preview", "--json"]) == 0
-
-    preview = json.loads(capsys.readouterr().out)
-    assert preview["preview_id"] and preview["expires_at"]
-    assert {
-        key: value
-        for key, value in preview.items()
-        if key not in ("preview_id", "expires_at")
-    } == {
-        "from": {"id": 5, "name": "Chan"},
-        "to": {"id": 7, "name": "Alice"},
-        "message_id": 42,
-        "text": "Q3 report",
-        "media_kind": "document",
-        "media_info": {
-            "name": "report.pdf",
-            "mime": "application/pdf",
-            "size": 1234,
-            "duration": None,
-            "width": None,
-            "height": None,
-        },
-        "copy": False,
-        "silent": False,
-    }
-    assert client.forwards == []
-    stored = safety.begin_commit(preview["preview_id"], expected_kind="forward")
-    assert isinstance(stored["random_id"], int) and stored["random_id"] > 0
-    assert (stored["from_chat"], stored["message_id"], stored["chat"]) == (
-        "@chan",
-        42,
-        "@alice",
-    )
-
-
-@pytest.mark.parametrize("flag", ["--readonly", "TGCLI_READONLY", "TGCLI_NO_SEND"])
-def test_forward_preview_is_allowed_by_mutation_gates(config_env, monkeypatch, flag):
-    client = make_client()
-    make_session_fake(monkeypatch, client)
-    if flag.startswith("TGCLI_"):
-        monkeypatch.setenv(flag, "1")
-        argv = ["forward", "@chan", "42", "@alice", "--preview"]
-    else:
-        argv = [flag, "forward", "@chan", "42", "@alice", "--preview"]
-
-    assert main(argv) == 0
-    assert client.forwards == []
-
-
-def test_forward_commit_sends_one_forward_request(config_env, monkeypatch, capsys):
-    preview = forward_preview(random_id=123)
-    client = make_client()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["forward", "--commit", preview["preview_id"], "--json"]) == 0
+    assert main(["forward", "@chan", "42", "@alice", "--json"]) == 0
 
     assert json.loads(capsys.readouterr().out) == {
-        "preview_id": preview["preview_id"],
+        "from": {"id": 5, "name": "Chan"},
+        "to": {"id": 7, "name": "Alice"},
         "message_id": 77,
         "already_sent": False,
     }
@@ -183,7 +107,7 @@ def test_forward_commit_sends_one_forward_request(config_env, monkeypatch, capsy
         from_peer=CHAN_PEER,
         id=[42],
         to_peer=ALICE_PEER,
-        random_id=[123],
+        random_id=request.random_id,
         silent=None,
         drop_author=None,
     )
@@ -192,41 +116,46 @@ def test_forward_commit_sends_one_forward_request(config_env, monkeypatch, capsy
         for line in safety.audit_path().read_text().splitlines()
     ]
     assert actions == ["forward", "forward-result"]
-    assert main(["forward", "--commit", preview["preview_id"]]) == 2
-    assert len(client.forwards) == 1
 
 
-def test_forward_commit_retry_reports_already_sent(config_env, monkeypatch, capsys):
-    preview = forward_preview(random_id=123)
-    client = make_client(
-        outcomes=[ConnectionError("lost"), RandomIdDuplicateError(request=None)]
-    )
+def test_forward_copy_and_silent_flags(config_env, monkeypatch, capsys):
+    client = make_client()
     make_session_fake(monkeypatch, client)
 
-    assert main(["forward", "--commit", preview["preview_id"], "--json"]) == 1
-    capsys.readouterr()
-    assert main(["forward", "--commit", preview["preview_id"], "--json"]) == 0
+    assert (
+        main(["forward", "@chan", "42", "@alice", "--copy", "--silent", "--json"]) == 0
+    )
+
+    [request] = client.forwards
+    assert request.drop_author is True
+    assert request.silent is True
+
+
+def test_forward_reports_already_sent_on_duplicate_random_id(
+    config_env, monkeypatch, capsys
+):
+    client = make_client(outcomes=[RandomIdDuplicateError(request=None)])
+    make_session_fake(monkeypatch, client)
+
+    assert main(["forward", "@chan", "42", "@alice", "--json"]) == 0
 
     assert json.loads(capsys.readouterr().out) == {
-        "preview_id": preview["preview_id"],
+        "from": {"id": 5, "name": "Chan"},
+        "to": {"id": 7, "name": "Alice"},
         "message_id": None,
         "already_sent": True,
     }
-    assert [request.random_id for request in client.forwards] == [[123], [123]]
 
 
 @pytest.mark.parametrize("flag", ["--readonly", "TGCLI_READONLY", "TGCLI_NO_SEND"])
-def test_forward_commit_is_blocked_by_mutation_gates(
-    config_env, monkeypatch, capsys, flag
-):
-    preview = forward_preview()
+def test_forward_is_blocked_by_mutation_gates(config_env, monkeypatch, capsys, flag):
     client = make_client()
     make_session_fake(monkeypatch, client)
     if flag.startswith("TGCLI_"):
         monkeypatch.setenv(flag, "1")
-        argv = ["forward", "--commit", preview["preview_id"], "--json"]
+        argv = ["forward", "@chan", "42", "@alice", "--json"]
     else:
-        argv = [flag, "forward", "--commit", preview["preview_id"], "--json"]
+        argv = [flag, "forward", "@chan", "42", "@alice", "--json"]
 
     assert main(argv) == 2
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "BLOCKED"
@@ -236,13 +165,13 @@ def test_forward_commit_is_blocked_by_mutation_gates(
 @pytest.mark.parametrize(
     "argv",
     [
-        ["forward", "@chan", "99", "@alice", "--preview"],
-        ["forward", "@gone", "42", "@alice", "--preview"],
-        ["forward", "@chan", "42", "@gone", "--preview"],
+        ["forward", "@chan", "99", "@alice"],
+        ["forward", "@gone", "42", "@alice"],
+        ["forward", "@chan", "42", "@gone"],
     ],
     ids=["message", "source", "destination"],
 )
-def test_forward_preview_reports_missing_targets_as_not_found(
+def test_forward_reports_missing_targets_as_not_found(
     config_env, monkeypatch, capsys, argv
 ):
     client = make_client()
@@ -250,104 +179,26 @@ def test_forward_preview_reports_missing_targets_as_not_found(
 
     assert main([*argv, "--json"]) == 4
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "NOT_FOUND"
-    assert list(safety.previews_dir().glob("*")) == []
-
-
-def test_forward_commit_reports_unknown_dialog_as_not_found(
-    config_env, monkeypatch, capsys
-):
-    preview = forward_preview(chat="@gone")
-    client = make_client()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["forward", "--commit", preview["preview_id"], "--json"]) == 4
-    assert json.loads(capsys.readouterr().out)["error"]["code"] == "NOT_FOUND"
     assert client.forwards == []
 
 
-def test_forward_preview_refuses_a_protected_source(config_env, monkeypatch, capsys):
+def test_forward_refuses_a_protected_source(config_env, monkeypatch, capsys):
     client = make_client(protected=True)
     make_session_fake(monkeypatch, client)
 
-    argv = ["forward", "@chan", "42", "@alice", "--preview", "--json"]
-    assert main(argv) == 2
-
+    assert main(["forward", "@chan", "42", "@alice", "--json"]) == 2
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "BLOCKED"
-    assert list(safety.previews_dir().glob("*")) == []
+    assert client.forwards == []
 
 
 @pytest.mark.parametrize(
     "argv",
     [
-        ["forward", "--preview"],
-        ["forward", "@chan", "--preview"],
-        ["forward", "@chan", "42", "--preview"],
-        ["forward", "@chan", "42", "@alice"],
+        ["forward"],
+        ["forward", "@chan"],
+        ["forward", "@chan", "42"],
     ],
 )
-def test_forward_preview_requires_source_message_and_destination(argv, capsys):
+def test_forward_requires_source_message_and_destination(argv, capsys):
     assert main(argv) == 1
-    assert "forward requires" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize(
-    "changed",
-    [
-        {"text": "Q4 report", "edit_date": WHEN + dt.timedelta(minutes=1)},
-        {"document": ns(id=901), "edit_date": WHEN + dt.timedelta(minutes=1)},
-    ],
-    ids=["text", "media"],
-)
-def test_forward_commit_refuses_a_message_edited_since_its_preview(
-    config_env, monkeypatch, capsys, changed
-):
-    client = make_client()
-    make_session_fake(monkeypatch, client)
-    assert main(["forward", "@chan", "42", "@alice", "--preview", "--json"]) == 0
-    preview = json.loads(capsys.readouterr().out)
-    client._messages[0] = make_report(**changed)
-
-    assert main(["forward", "--commit", preview["preview_id"], "--json"]) == 2
-
-    error = json.loads(capsys.readouterr().out)["error"]
-    assert error["code"] == "BLOCKED"
-    assert "changed since its preview" in error["message"]
-    assert main(["forward", "--commit", preview["preview_id"], "--json"]) == 2
-    capsys.readouterr()
-    assert client.forwards == []
-
-
-def test_forward_commit_refuses_a_message_deleted_since_its_preview(
-    config_env, monkeypatch, capsys
-):
-    preview = forward_preview()
-    client = make_client(messages=[])
-    make_session_fake(monkeypatch, client)
-
-    assert main(["forward", "--commit", preview["preview_id"], "--json"]) == 4
-
-    assert json.loads(capsys.readouterr().out)["error"]["code"] == "NOT_FOUND"
-    assert client.forwards == []
-
-
-@pytest.mark.parametrize(
-    "later",
-    [[make_report(text="Q4 report", edit_date=WHEN + dt.timedelta(minutes=1))], []],
-    ids=["edited", "deleted"],
-)
-def test_forward_commit_retry_after_lost_answer_ignores_later_changes(
-    config_env, monkeypatch, capsys, later
-):
-    preview = forward_preview(random_id=123)
-    client = make_client(
-        outcomes=[ConnectionError("lost"), RandomIdDuplicateError(request=None)]
-    )
-    make_session_fake(monkeypatch, client)
-    assert main(["forward", "--commit", preview["preview_id"], "--json"]) == 1
-    capsys.readouterr()
-    client._messages[:] = later
-
-    assert main(["forward", "--commit", preview["preview_id"], "--json"]) == 0
-
-    assert json.loads(capsys.readouterr().out)["already_sent"] is True
-    assert [request.random_id for request in client.forwards] == [[123], [123]]
+    assert "required" in capsys.readouterr().err

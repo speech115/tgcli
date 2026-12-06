@@ -7,7 +7,6 @@ from telethon.tl import functions, types
 from tgcli import safety
 from tgcli.clone import (
     attribution,
-    discussion,
     ergonomics,
     init_peers,
     resolve,
@@ -21,128 +20,62 @@ from tgcli.errors import PolicyError
 from tgcli.output import note
 from tgcli.tg_errors import unless_refused
 
-__all__ = ["commit_init", "half_initialized", "list_clones", "preview_init"]
+__all__ = ["half_initialized", "init_clone", "list_clones"]
 
 
-def _slot_identity(clone_id: str) -> dict:
-    """Which state the slot holds right now, without fail-closing on an
-    unreadable (legacy/corrupt) file the way commit does.
-
-    A `--replace` preview records this, and its commit supersedes the slot
-    only while it still holds that same state: a retried commit then finds
-    the state its own earlier attempt created and resumes it, instead of
-    archiving it and creating another destination.
-    """
-    try:
-        loaded = state.load(clone_id)
-    except PolicyError:
-        return {"state": "unreadable"}
-    if loaded is None:
-        return {"state": "none"}
-    return {
-        "state": "readable",
-        "created_at": loaded.created_at,
-        "creation_marker": loaded.creation_marker,
-    }
-
-
-def _supersede_status(identity: dict, replace: bool) -> dict:
-    """The preview's read-only view of what `--replace` would archive."""
-    existing = identity["state"] != "none"
-    readable = {"none": None, "readable": True, "unreadable": False}[identity["state"]]
-    return {"existing": existing, "readable": readable, "replace": replace}
-
-
-async def preview_init(
-    tg, source: str, *, replace: bool = False, no_comments: bool = False
+async def init_clone(
+    tg,
+    source: str,
+    account_alias: str,
+    *,
+    replace: bool = False,
+    no_comments: bool = False,
 ) -> dict:
     entity, source_kind, source_title = await resolve.resolve_source(tg, source)
     me = await tg.get_me()
-    total = (await tg.get_messages(entity, limit=0)).total
+    with state.slot_lock(state.clone_id(me.id, entity.id, source_kind)):
+        return await _init_slot(
+            tg,
+            entity,
+            source_kind,
+            source_title,
+            me,
+            account_alias,
+            replace=replace,
+            no_comments=no_comments,
+        )
+
+
+async def _init_slot(
+    tg,
+    entity,
+    source_kind,
+    source_title: str,
+    me,
+    account_alias: str,
+    *,
+    replace: bool,
+    no_comments: bool,
+) -> dict:
+    """Initialize a clone slot in resumable phases: supersede on --replace,
+    load or start the clone, find or create its destination, title it, copy the
+    profile and discussion, then mute and file the peers."""
     clone_id = state.resolve_slot(me.id, entity.id, source_kind)
-    identity = _slot_identity(clone_id)
-    peers_to_create = await _peers_to_create(
-        tg,
+    if replace and (
+        archived := state.supersede(clone_id, (roster.path_for(clone_id),))
+    ):
+        safety.append_audit(
+            "clone-init-replace",
+            account_alias,
+            {"clone_id": clone_id, "archived": [path.name for path in archived]},
+        )
+    clone_state, disable_comments = _load_for_init(
+        clone_id,
         entity,
         source_kind,
-        clone_id,
+        source_title,
+        me,
         no_comments=no_comments,
-        replace=replace,
-    )
-    preview = safety.create_preview(
-        {
-            "kind": "clone-init",
-            "source": source,
-            "account_user_id": me.id,
-            "source_peer_id": entity.id,
-            "source_title": source_title,
-            "source_kind": source_kind,
-            "replace": replace,
-            "supersedes": identity,
-            "no_comments": no_comments,
-            "protected": bool(getattr(entity, "noforwards", False)),
-            "approximate_message_count": total,
-            "peers_to_create": peers_to_create,
-        }
-    )
-    return {
-        "preview_id": preview["preview_id"],
-        "expires_at": preview["expires_at"],
-        "clone": {
-            "id": clone_id,
-            "source": {"id": entity.id, "title": source_title, "kind": source_kind},
-            "destination": None,
-            "status": "planned",
-            "commit_required": True,
-        },
-        "approximate_message_count": total,
-        "protected": preview["protected"],
-        "supersede": _supersede_status(identity, replace),
-        "peers_to_create": peers_to_create,
-    }
-
-
-async def _peers_to_create(
-    tg, entity, source_kind, clone_id, *, no_comments: bool, replace: bool = False
-) -> int:
-    try:
-        existing = state.load(clone_id)
-    except PolicyError:
-        existing = None
-    if (
-        not replace
-        and existing is not None
-        and existing.destination_peer_id is not None
-    ):
-        return 0
-    if no_comments or source_kind != "broadcast":
-        return 1
-    full = await tg(functions.channels.GetFullChannelRequest(entity))
-    return 2 if discussion.linked_chat_id(full.full_chat) is not None else 1
-
-
-async def commit_init(tg, source: str, account_alias: str, payload: dict) -> dict:
-    entity, source_kind, _ = await resolve.resolve_source(tg, source)
-    me = await tg.get_me()
-    if (
-        me.id != payload["account_user_id"]
-        or entity.id != payload["source_peer_id"]
-        or payload.get("source_kind", source_kind) != source_kind
-    ):
-        raise PolicyError("clone init preview no longer matches the source or account")
-    with state.slot_lock(state.clone_id(me.id, entity.id, source_kind)):
-        return await _commit_slot(tg, entity, source_kind, me, account_alias, payload)
-
-
-async def _commit_slot(tg, entity, source_kind, me, account_alias, payload) -> dict:
-    """Commit an init preview, in phases that each save before the next write:
-    supersede on --replace, load or start the clone, find or create its
-    destination, title it, copy the profile and discussion, then mute and
-    file the peers."""
-    clone_id = state.resolve_slot(me.id, entity.id, source_kind)
-    _supersede_if_asked(clone_id, account_alias, payload)
-    clone_state, no_comments = _load_for_commit(
-        clone_id, entity, source_kind, me, payload
     )
     destination = await _destination(tg, clone_state, clone_id, account_alias)
     titled = await _shape_destination(
@@ -155,7 +88,7 @@ async def _commit_slot(tg, entity, source_kind, me, account_alias, payload) -> d
         account_alias,
         clone_state,
     )
-    if no_comments:
+    if disable_comments:
         clone_state.comments = Comments.DISABLED
         state.save(clone_state)
     else:
@@ -179,31 +112,21 @@ async def _commit_slot(tg, entity, source_kind, me, account_alias, payload) -> d
             },
             "comments": clone_state.comments,
             "status": "ready",
-            "commit_required": False,
         },
         "ergonomics": applied,
     }
 
 
-def _supersede_if_asked(clone_id: str, account_alias: str, payload: dict) -> None:
-    expected = payload.get("supersedes")
-    replace = bool(payload.get("replace")) and (
-        expected is None or _slot_identity(clone_id) == expected
-    )
-    if replace and (
-        archived := state.supersede(clone_id, (roster.path_for(clone_id),))
-    ):
-        safety.append_audit(
-            "clone-init-replace",
-            account_alias,
-            {"clone_id": clone_id, "archived": [path.name for path in archived]},
-        )
-
-
-def _load_for_commit(
-    clone_id: str, entity, source_kind, me, payload: dict
+def _load_for_init(
+    clone_id: str,
+    entity,
+    source_kind,
+    source_title: str,
+    me,
+    *,
+    no_comments: bool,
 ) -> tuple[state.CloneState, bool]:
-    """The clone to commit into, with its creation marker saved, and whether
+    """The clone to initialize, with its creation marker saved, and whether
     it copies posts only."""
     try:
         existing = state.load(clone_id)
@@ -214,16 +137,14 @@ def _load_for_commit(
     clone_state = existing or state.CloneState.new(
         account_user_id=me.id,
         source_peer_id=entity.id,
-        source_title=payload["source_title"],
-        source_kind=payload.get("source_kind", source_kind),
+        source_title=source_title,
+        source_kind=source_kind,
     )
     if clone_state.source_kind != source_kind:
         raise PolicyError("clone source kind no longer matches initialized state")
-    no_comments = (
-        bool(payload.get("no_comments")) or clone_state.comments == Comments.DISABLED
-    )
+    disable_comments = no_comments or clone_state.comments == Comments.DISABLED
     paused = clone_state.comments == Comments.NONE and clone_state.discussion_linked
-    if no_comments and (clone_state.comments == Comments.ENABLED or paused):
+    if disable_comments and (clone_state.comments == Comments.ENABLED or paused):
         raise PolicyError(
             "clone init --no-comments cannot disable an existing linked discussion; "
             "re-run with --replace to start a fresh posts-only clone"
@@ -232,7 +153,7 @@ def _load_for_commit(
         nonce = secrets.token_hex(3)
         clone_state.creation_marker = f"tgcli-clone-{clone_id[:12]}-{nonce}"
     state.save(clone_state)
-    return clone_state, no_comments
+    return clone_state, disable_comments
 
 
 async def _destination(

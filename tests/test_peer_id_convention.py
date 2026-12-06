@@ -75,7 +75,6 @@ ENTITY_SCOPED = [
     (["message", "@peer", "1"], ("dialog", "id")),
     (["search", "@peer", "hello"], ("dialog", "id")),
     (["info", "@peer"], ("id",)),
-    (["export", "messages", "@peer", "--output", "OUT"], ("export", "dialog", "id")),
 ]
 
 
@@ -112,7 +111,7 @@ def _run(argv: list[str], capsys) -> dict:
     ("argv", "keys"), ENTITY_SCOPED, ids=[argv[0] for argv, _ in ENTITY_SCOPED]
 )
 def test_entity_scoped_commands_emit_the_positive_entity_id(
-    argv, keys, entity, config_env, monkeypatch, capsys, tmp_path
+    argv, keys, entity, config_env, monkeypatch, capsys
 ):
     message = _message(entity)
     fake = FakeClient(
@@ -122,10 +121,8 @@ def test_entity_scoped_commands_emit_the_positive_entity_id(
         message_total=1,
     )
     make_session_fake(monkeypatch, fake)
-    output = tmp_path / "export.jsonl"
-    output.unlink(missing_ok=True)
 
-    emitted = _run([str(output) if arg == "OUT" else arg for arg in argv], capsys)
+    emitted = _run(argv, capsys)
     for key in keys:
         emitted = emitted[key]
 

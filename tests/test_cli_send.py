@@ -2,7 +2,6 @@ import asyncio
 import hashlib
 import json
 import mimetypes
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +10,7 @@ from telethon.extensions import markdown
 from telethon.tl import functions, types
 
 from tests.conftest import make_session_fake
-from tgcli import safety, transfer
+from tgcli import safety
 from tgcli.cli import main
 
 SAMPLE = """
@@ -106,123 +105,101 @@ class AlreadySentClient(SendClient):
         raise RandomIdDuplicateError(request=request)
 
 
-def file_preview(path: Path, *, random_id: int) -> dict:
-    return safety.create_preview(
-        {
-            "kind": "send",
-            "chat": "@alice",
-            "text": "look",
-            "file": str(path),
-            "file_size": len(path.read_bytes()),
-            "file_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "reply_to": None,
-            "topic": None,
-            "silent": False,
-            "random_id": random_id,
-            "to": {"id": 7, "name": "Alice"},
-        }
-    )
-
-
-@pytest.mark.parametrize("flag", ["--readonly", "TGCLI_READONLY", "TGCLI_NO_SEND"])
-def test_send_preview_is_allowed_by_mutation_gates(config_env, monkeypatch, flag):
-    client = SendClient()
-    make_session_fake(monkeypatch, client)
-    if flag.startswith("TGCLI_"):
-        monkeypatch.setenv(flag, "1")
-        argv = ["send", "@alice", "hello", "--preview"]
-    else:
-        argv = [flag, "send", "@alice", "hello", "--preview"]
-
-    assert main(argv) == 0
-    assert client.requests == []
-
-
 class SelfClient(SendClient):
     async def get_entity(self, chat):
         assert chat == "me"
         return SimpleNamespace(id=7091037467, first_name="Sergei", is_self=True)
 
 
-def test_send_preview_names_the_owners_own_chat_saved_messages(
-    config_env, monkeypatch, capsys
-):
-    make_session_fake(monkeypatch, SelfClient())
+@pytest.mark.parametrize("flag", ["--readonly", "TGCLI_READONLY", "TGCLI_NO_SEND"])
+def test_send_is_blocked_by_mutation_gates(config_env, monkeypatch, capsys, flag):
+    client = SendClient()
+    make_session_fake(monkeypatch, client)
+    if flag.startswith("TGCLI_"):
+        monkeypatch.setenv(flag, "1")
+        argv = ["send", "@alice", "hello", "--json"]
+    else:
+        argv = [flag, "send", "@alice", "hello", "--json"]
 
-    assert main(["send", "me", "test", "--preview", "--json"]) == 0
+    assert main(argv) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "BLOCKED"
+    assert client.requests == []
 
-    preview = json.loads(capsys.readouterr().out)
-    assert preview["to"] == {"id": 7091037467, "name": "Saved Messages"}
 
-
-def test_send_preview_with_file_and_caption(config_env, monkeypatch, capsys, tmp_path):
-    photo = tmp_path / "pic.jpg"
-    photo.write_bytes(b"\xff\xd8fake!!")
+def test_send_delivers_message_and_writes_audit(config_env, monkeypatch, capsys):
     client = SendClient()
     make_session_fake(monkeypatch, client)
 
-    assert (
-        main(
-            [
-                "send",
-                "@alice",
-                "--file",
-                str(photo),
-                "--caption",
-                "look",
-                "--preview",
-                "--json",
-            ]
-        )
-        == 0
-    )
-    preview = json.loads(capsys.readouterr().out)
-    assert preview["file"] == str(photo)
-    assert preview["file_size"] == 8
-    assert preview["file_sha256"] == hashlib.sha256(photo.read_bytes()).hexdigest()
-    assert preview["text"] == "look"
+    assert main(["send", "@alice", "hello", "--json"]) == 0
 
-    stored = safety.begin_commit(preview["preview_id"])
-    assert stored["kind"] == "send"
-    assert stored["random_id"] > 0
+    result = json.loads(capsys.readouterr().out)
+    assert result == {
+        "to": {"id": 7, "name": "Alice"},
+        "message_id": 42,
+        "already_sent": False,
+    }
+    [request] = client.requests
+    assert isinstance(request, functions.messages.SendMessageRequest)
+    assert request.message == "hello"
+    actions = [
+        json.loads(line)["action"]
+        for line in safety.audit_path().read_text().splitlines()
+    ]
+    assert actions == ["send", "send-result"]
+
+
+def test_send_unwritable_audit_blocks_delivery(
+    config_env, monkeypatch, tmp_path, capsys
+):
+    client = SendClient()
+    make_session_fake(monkeypatch, client)
+    monkeypatch.setattr(safety, "audit_path", lambda: tmp_path)
+
+    assert main(["send", "@alice", "hello", "--json"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "BLOCKED"
+    assert client.requests == []
+
+
+def test_send_names_the_owners_own_chat_saved_messages(config_env, monkeypatch, capsys):
+    make_session_fake(monkeypatch, SelfClient())
+
+    assert main(["send", "me", "test", "--json"]) == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["to"] == {"id": 7091037467, "name": "Saved Messages"}
 
 
 def test_send_file_rejects_positional_text(config_env, monkeypatch, capsys):
     client = SendClient()
     make_session_fake(monkeypatch, client)
-    assert main(["send", "@alice", "hi", "--file", "x.jpg", "--preview"]) == 2
+    assert main(["send", "@alice", "hi", "--file", "x.jpg"]) == 2
+    assert client.requests == []
 
 
 def test_send_caption_requires_file(config_env, monkeypatch, capsys):
     client = SendClient()
     make_session_fake(monkeypatch, client)
-    assert main(["send", "@alice", "hi", "--caption", "look", "--preview"]) == 2
+    assert main(["send", "@alice", "hi", "--caption", "look"]) == 2
+    assert client.requests == []
+
+
+def test_send_requires_text_or_file(config_env, capsys):
+    assert main(["send", "@alice"]) == 1
+    assert "send requires TEXT or --file PATH" in capsys.readouterr().err
 
 
 def test_send_missing_file_is_not_found(config_env, monkeypatch, capsys, tmp_path):
     client = SendClient()
     make_session_fake(monkeypatch, client)
-    assert (
-        main(
-            [
-                "send",
-                "@alice",
-                "--file",
-                str(tmp_path / "nope.jpg"),
-                "--preview",
-            ]
-        )
-        == 4
-    )
+    assert main(["send", "@alice", "--file", str(tmp_path / "nope.jpg")]) == 4
+    assert client.requests == []
 
 
-def test_send_preview_reports_unknown_dialog_as_not_found(
-    config_env, monkeypatch, capsys
-):
+def test_send_reports_unknown_dialog_as_not_found(config_env, monkeypatch, capsys):
     client = UnknownChatClient()
     make_session_fake(monkeypatch, client)
 
-    assert main(["send", "@gone", "hello", "--preview", "--json"]) == 4
+    assert main(["send", "@gone", "hello", "--json"]) == 4
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "NOT_FOUND"
     assert client.requests == []
 
@@ -237,66 +214,49 @@ def test_send_preview_reports_unknown_dialog_as_not_found(
     ],
     ids=["reply", "topic", "reply-in-topic", "neither"],
 )
-def test_send_commit_places_the_message_by_reply_and_topic(
+def test_send_places_the_message_by_reply_and_topic(
     config_env, monkeypatch, capsys, reply_to, topic, header
 ):
     """A reply inside a forum topic needs both ids: without `top_msg_id` it
-    lands outside the topic. Only the reply id was ever asserted, so the
-    topic could be dropped with every test green."""
-    preview = safety.create_preview(
-        {
-            "kind": "send",
-            "chat": "@alice",
-            "text": "hello",
-            "file": None,
-            "file_size": None,
-            "reply_to": reply_to,
-            "topic": topic,
-            "silent": False,
-            "random_id": 777,
-            "to": {"id": 7, "name": "Alice"},
-        }
-    )
+    lands outside the topic."""
     client = SendClient()
     make_session_fake(monkeypatch, client)
+    argv = ["send", "@alice", "hello", "--json"]
+    if reply_to is not None:
+        argv += ["--reply-to", str(reply_to)]
+    if topic is not None:
+        argv += ["--topic", str(topic)]
 
-    assert main(["send", "--commit", preview["preview_id"], "--json"]) == 0
+    assert main(argv) == 0
 
     [request] = client.requests
     assert request.reply_to == header
 
 
-def test_send_commit_sends_raw_media(config_env, monkeypatch, capsys, tmp_path):
+def test_send_uploads_raw_photo_media(config_env, monkeypatch, capsys, tmp_path):
     photo = tmp_path / "pic.jpg"
     photo.write_bytes(b"file")
-    preview = safety.create_preview(
-        {
-            "kind": "send",
-            "chat": "@alice",
-            "text": "look",
-            "file": str(photo),
-            "file_size": 4,
-            "file_sha256": hashlib.sha256(photo.read_bytes()).hexdigest(),
-            "reply_to": None,
-            "topic": None,
-            "silent": False,
-            "random_id": 778,
-            "to": {"id": 7, "name": "Alice"},
-        }
-    )
     client = SendClient()
     make_session_fake(monkeypatch, client)
-    seen_paths: list[Path] = []
-    real_upload_parts = transfer.upload_parts
 
-    async def spy_upload_parts(tg, path, **kwargs):
-        seen_paths.append(Path(path))
-        return await real_upload_parts(tg, path, **kwargs)
+    assert (
+        main(
+            [
+                "send",
+                "@alice",
+                "--file",
+                str(photo),
+                "--caption",
+                "look",
+                "--json",
+            ]
+        )
+        == 0
+    )
 
-    monkeypatch.setattr(transfer, "upload_parts", spy_upload_parts)
-
-    assert main(["send", "--commit", preview["preview_id"], "--json"]) == 0
-
+    result = json.loads(capsys.readouterr().out)
+    assert result["file_name"] == "pic.jpg"
+    assert result["message_id"] == 42
     [request] = client.requests
     assert isinstance(request, functions.messages.SendMediaRequest)
     assert isinstance(request.media, types.InputMediaUploadedPhoto)
@@ -305,23 +265,29 @@ def test_send_commit_sends_raw_media(config_env, monkeypatch, capsys, tmp_path):
     assert request.media.file.md5_checksum == hashlib.md5(b"file").hexdigest()
     assert client.uploaded_bytes(request.media.file.id) == b"file"
     assert request.message == "look"
-    assert request.random_id == 778
-    [uploaded_path] = seen_paths
-    assert uploaded_path != photo
-    assert not uploaded_path.exists()
 
 
-def test_send_commit_uploads_multipart_file_in_parallel(
-    config_env, monkeypatch, tmp_path
-):
+def test_send_uploads_multipart_file_in_parallel(config_env, monkeypatch, tmp_path):
     payload = b"ABCD" * (64 * 1024)
     blob = tmp_path / "archive.bin"
     blob.write_bytes(payload)
-    preview = file_preview(blob, random_id=783)
     client = SendClient()
     make_session_fake(monkeypatch, client)
 
-    assert main(["send", "--commit", preview["preview_id"], "--json"]) == 0
+    assert (
+        main(
+            [
+                "send",
+                "@alice",
+                "--file",
+                str(blob),
+                "--caption",
+                "look",
+                "--json",
+            ]
+        )
+        == 0
+    )
 
     [request] = client.requests
     assert isinstance(request, functions.messages.SendMediaRequest)
@@ -334,78 +300,27 @@ def test_send_commit_uploads_multipart_file_in_parallel(
     assert client.uploaded_bytes(uploaded_file.id) == payload
 
 
-def test_send_commit_rejects_same_size_file_replacement_before_upload(
-    config_env, monkeypatch, tmp_path
-):
-    photo = tmp_path / "pic.jpg"
-    photo.write_bytes(b"file")
-    preview = safety.create_preview(
-        {
-            "kind": "send",
-            "chat": "@alice",
-            "text": "look",
-            "file": str(photo),
-            "file_size": 4,
-            "file_sha256": hashlib.sha256(photo.read_bytes()).hexdigest(),
-            "reply_to": None,
-            "topic": None,
-            "silent": False,
-            "random_id": 782,
-            "to": {"id": 7, "name": "Alice"},
-        }
-    )
-    photo.write_bytes(b"swap")
-    client = SendClient()
-    make_session_fake(monkeypatch, client)
-
-    assert main(["send", "--commit", preview["preview_id"]]) == 2
-    assert client.upload_requests == []
-    assert client.requests == []
-
-
-def test_send_media_commit_reports_already_sent_on_duplicate_random_id(
+def test_send_media_reports_already_sent_on_duplicate_random_id(
     config_env, monkeypatch, capsys, tmp_path
 ):
     path = tmp_path / "photo.png"
     path.write_bytes(b"png")
-    preview = file_preview(path, random_id=782)
     client = AlreadySentClient()
     make_session_fake(monkeypatch, client)
 
-    assert main(["send", "--commit", preview["preview_id"], "--json"]) == 0
+    assert main(["send", "@alice", "--file", str(path), "--json"]) == 0
 
     assert json.loads(capsys.readouterr().out) == {
-        "preview_id": preview["preview_id"],
+        "to": {"id": 7, "name": "Alice"},
         "message_id": None,
         "already_sent": True,
+        "file_name": "photo.png",
     }
     [request] = client.requests
     assert isinstance(request, functions.messages.SendMediaRequest)
-    assert request.random_id == 782
-    spent = safety.previews_dir() / f"{preview['preview_id']}.json"
-    assert not spent.exists()
     result = json.loads(safety.audit_path().read_text().splitlines()[-1])
     assert result["action"] == "send-result"
     assert result["already_sent"] is True
-
-
-def test_two_commits_of_one_preview_send_the_same_random_id(
-    config_env, monkeypatch, capsys
-):
-    """Nothing locks a commit: a second one while the first is still running
-    goes ahead, and Telegram answers the repeat of the preview's random_id
-    with RANDOM_ID_DUPLICATE, so one message is delivered."""
-    client = SendClient()
-    make_session_fake(monkeypatch, client)
-    assert main(["send", "@alice", "hello", "--preview", "--json"]) == 0
-    preview_id = json.loads(capsys.readouterr().out)["preview_id"]
-    random_id = safety.begin_commit(preview_id)["random_id"]
-
-    assert main(["send", "--commit", preview_id, "--json"]) == 0
-
-    [request] = client.requests
-    assert isinstance(request, functions.messages.SendMessageRequest)
-    assert request.random_id == random_id
 
 
 def _box(kind: bytes, payload: bytes) -> bytes:
@@ -432,7 +347,7 @@ def _mp4(
     )
 
 
-def _video_request(client, clip, *, random_id, mime, video):
+def _video_request(client, clip, *, mime, video):
     """The exact SendMediaRequest a video upload must produce."""
     uploaded_file = client.requests[0].media.file
     assert isinstance(uploaded_file, types.InputFile)
@@ -442,7 +357,7 @@ def _video_request(client, clip, *, random_id, mime, video):
         peer="input:@alice",
         message="look",
         entities=[],
-        random_id=random_id,
+        random_id=client.requests[0].random_id,
         media=types.InputMediaUploadedDocument(
             file=uploaded_file,
             mime_type=mime,
@@ -452,20 +367,18 @@ def _video_request(client, clip, *, random_id, mime, video):
     )
 
 
-def test_send_commit_sends_mp4_as_streamable_video(config_env, monkeypatch, tmp_path):
+def test_send_mp4_as_streamable_video(config_env, monkeypatch, tmp_path):
     clip = tmp_path / "clip.mp4"
     clip.write_bytes(_mp4(timescale=1000, duration=12_500, width=1280, height=720))
-    preview = file_preview(clip, random_id=790)
     client = SendClient()
     make_session_fake(monkeypatch, client)
 
-    assert main(["send", "--commit", preview["preview_id"]]) == 0
+    assert main(["send", "@alice", "--file", str(clip), "--caption", "look"]) == 0
 
     assert client.requests == [
         _video_request(
             client,
             clip,
-            random_id=790,
             mime="video/mp4",
             video=types.DocumentAttributeVideo(
                 duration=12.5, w=1280, h=720, supports_streaming=True
@@ -475,24 +388,22 @@ def test_send_commit_sends_mp4_as_streamable_video(config_env, monkeypatch, tmp_
 
 
 @pytest.mark.parametrize("name", ["clip.webm", "clip.avi", "clip.mkv"])
-def test_send_commit_sends_non_mp4_video_as_video_without_streaming(
+def test_send_non_mp4_video_as_video_without_streaming(
     config_env, monkeypatch, tmp_path, name
 ):
     mime = mimetypes.guess_type(name)[0]
     assert mime.startswith("video/")
     clip = tmp_path / name
     clip.write_bytes(b"not an iso media file")
-    preview = file_preview(clip, random_id=791)
     client = SendClient()
     make_session_fake(monkeypatch, client)
 
-    assert main(["send", "--commit", preview["preview_id"]]) == 0
+    assert main(["send", "@alice", "--file", str(clip), "--caption", "look"]) == 0
 
     assert client.requests == [
         _video_request(
             client,
             clip,
-            random_id=791,
             mime=mime,
             video=types.DocumentAttributeVideo(duration=0, w=1, h=1),
         )

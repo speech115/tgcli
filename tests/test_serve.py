@@ -180,27 +180,6 @@ def test_failed_start_answers_on_stdout_with_the_contract_error(
     assert "not authorized" in error["message"]
 
 
-def test_what_a_command_installs_on_the_client_ends_with_it(env, monkeypatch):
-    client = ConnectingClient(dialogs=[dialog("Alice", 1)])
-    install(monkeypatch, client)
-    calls = []
-    original = serve.handle
-
-    def handle(line, prefix, parser):
-        reply = original(line, prefix, parser)
-        calls.append(client._call)
-        return reply
-
-    monkeypatch.setattr(serve, "handle", handle)
-
-    _, replies = run_serve(
-        [{"argv": ["dialogs"]}, {"argv": ["run", "-"], "stdin": "x = 1\n"}]
-    )
-
-    assert [r["exit_code"] for r in replies[1:]] == [0, 0]
-    assert calls[1] == calls[0], "tg run's read-only gate stayed on the client"
-
-
 def test_a_timed_out_step_finishes_its_cleanup_before_the_next_starts(monkeypatch):
     from tgcli import deadline, loop
     from tgcli.errors import CommandTimeoutError
@@ -241,9 +220,8 @@ def test_doctor_connect_checks_the_held_session_instead_of_its_own_lock(
     assert report["user"]["id"] == 7
 
 
-def test_tg_mcp_command_and_untrusted_contract_surface():
-    """External connector (tg-mcp) relies on these tg-serve commands and fencing API."""
-    from tgcli.mcp import untrusted
+def test_tg_mcp_command_contract_surface():
+    """External connector (tg-mcp) relies on these tg-serve commands."""
     from tgcli.registry import COMMANDS
 
     required_commands = {
@@ -254,14 +232,11 @@ def test_tg_mcp_command_and_untrusted_contract_surface():
         "info",
         "resolve",
         "send",
-        "run",
+        "edit",
+        "delete",
+        "forward",
     }
     assert required_commands <= set(COMMANDS)
-    wrapped, report = untrusted.wrap({"text": "hello"}, "0123456789ab")
-    assert wrapped["text"].startswith(untrusted.OPEN.format(nonce="0123456789ab"))
-    assert wrapped["text"].endswith(untrusted.CLOSE.format(nonce="0123456789ab"))
-    assert callable(untrusted.neutralize)
-    assert {"nonce", "wrapped", "neutralized", "signals"} <= set(vars(report))
 
 
 def test_serve_multiplexes_id_tagged_reads_concurrently(env, monkeypatch):

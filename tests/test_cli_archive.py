@@ -347,7 +347,7 @@ def test_backfill_takeout_uses_takeout_session_and_zero_wait_time(
 ):
     from types import SimpleNamespace
 
-    from tgcli.commands import export as export_mod
+    from tgcli.commands import archive as archive_mod
 
     user = archive_user()
     messages = [_msg(mid=2, text="two"), _msg(mid=1, text="one")]
@@ -394,5 +394,5 @@ def test_backfill_takeout_uses_takeout_session_and_zero_wait_time(
     data = json.loads(capsys.readouterr().out)
     assert data["takeout"] is True
     assert data["stored"] == 2
-    assert client.takeout_kwargs == [export_mod.TAKEOUT_MESSAGE_KWARGS]
+    assert client.takeout_kwargs == [archive_mod.TAKEOUT_MESSAGE_KWARGS]
     assert client.takeout_wait_times == [0]

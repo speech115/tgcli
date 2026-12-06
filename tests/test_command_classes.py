@@ -9,12 +9,10 @@ one class below.
 import argparse
 
 from tgcli.parser import build_parser
-from tgcli.preview_commit import HANDSHAKES
 from tgcli.registry import COMMANDS
 
 READS = {
     "dialogs",
-    "export messages",
     "info",
     "media download",
     "media manifest",
@@ -32,7 +30,6 @@ LOCAL_READS = {
     "archive status",
     "clone status",
     "doctor",
-    "hook claude-code",
     "status",
 }
 GATED_WRITES = {
@@ -44,16 +41,13 @@ GATED_WRITES = {
     "archive remove": ["archive", "remove", "@chat"],
     "archive sync": ["archive", "sync"],
     "archive transcribe": ["archive", "transcribe"],
+    "clone init": ["clone", "init", "@chat"],
     "clone sync": ["clone", "sync", "@chat"],
-    "run": ["run", "--write", "-"],
+    "delete": ["delete", "@chat", "1"],
+    "edit": ["edit", "@chat", "1", "hi"],
+    "forward": ["forward", "@chat", "1", "@other"],
+    "send": ["send", "@chat", "hi"],
     "setup": ["setup"],
-}
-HANDSHAKE_COMMITS = {
-    "clone init": ["clone", "init", "@chat", "--commit", "p"],
-    "delete": ["delete", "--commit", "p"],
-    "edit": ["edit", "--commit", "p"],
-    "forward": ["forward", "--commit", "p"],
-    "send": ["send", "--commit", "p"],
 }
 
 
@@ -79,7 +73,6 @@ def test_every_command_is_in_exactly_one_class():
         READS,
         LOCAL_READS,
         set(GATED_WRITES),
-        set(HANDSHAKE_COMMITS),
     ]
     leaves = sorted(_leaves(build_parser()))
     unclassified = [leaf for leaf in leaves if not any(leaf in c for c in classes)]
@@ -95,24 +88,12 @@ def test_every_command_is_registered_with_its_class():
         **dict.fromkeys(READS, "read"),
         **dict.fromkeys(LOCAL_READS, "local-read"),
         **dict.fromkeys(GATED_WRITES, "write"),
-        **dict.fromkeys(HANDSHAKE_COMMITS, "handshake"),
     }
     assert set(COMMANDS) == set(_leaves(build_parser()))
     assert {key: spec.kind for key, spec in COMMANDS.items()} == expected
     ungated = sorted(
         key
         for key, spec in COMMANDS.items()
-        if (spec.kind in ("write", "handshake")) != (spec.gate != "none")
+        if (spec.kind == "write") != (spec.gate != "none")
     )
     assert ungated == []
-    assert all(
-        (spec.kind == "handshake") == (spec.gate == "handshake")
-        for spec in COMMANDS.values()
-    )
-
-
-def test_handshake_commits_match_the_preview_commit_registry():
-    assert set(HANDSHAKES) == set(HANDSHAKE_COMMITS)
-    assert set(HANDSHAKES) == {
-        key for key, spec in COMMANDS.items() if spec.kind == "handshake"
-    }
