@@ -72,6 +72,21 @@ def loaded_states() -> list[state.CloneState]:
     return loaded
 
 
+def _matches_meta(meta: dict[str, Any], source: str | None) -> bool:
+    if source is None:
+        return True
+    title = str(meta.get("source_title") or "")
+    if not source.lstrip("-").isdigit():
+        return source.casefold() in title.casefold()
+    try:
+        wanted = int(source)
+    except ValueError:
+        return source.casefold() in title.casefold()
+    return wanted == _marked_peer_id(
+        str(meta["source_kind"]), int(meta["source_peer_id"])
+    )
+
+
 def recorded_source_ref(account_user_id: int, source: str):
     """Peer ref for a SOURCE that names an already-initialized clone by title.
 
@@ -92,9 +107,10 @@ def recorded_source_ref(account_user_id: int, source: str):
     if telethon_utils.parse_username(source) != (None, False):
         return None
     found = [
-        loaded
-        for loaded in loaded_states()
-        if loaded.account_user_id == account_user_id and matches(loaded, source)
+        meta
+        for meta in loaded_meta()
+        if int(meta["account_user_id"]) == account_user_id
+        and _matches_meta(meta, source)
     ]
     if not found:
         return None
@@ -107,8 +123,8 @@ def recorded_source_ref(account_user_id: int, source: str):
         "dialog": types.PeerUser,
         "basic": types.PeerChat,
     }
-    peer = peer_types.get(found[0].source_kind, types.PeerChannel)
-    return peer(found[0].source_peer_id)
+    peer = peer_types.get(str(found[0]["source_kind"]), types.PeerChannel)
+    return peer(int(found[0]["source_peer_id"]))
 
 
 def source_ref(s: state.CloneState) -> str:

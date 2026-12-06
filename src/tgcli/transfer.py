@@ -515,7 +515,6 @@ async def download_resumable_windowed(
             refresh_media=refresh_media,
         )
     media = _photo_with_largest_size_last(media)
-    media = _photo_with_largest_size_last(media)
     ensure_parent_dir(part)
     descriptor = os.open(part, os.O_WRONLY | os.O_CREAT, 0o600)
     restrict_file(part)

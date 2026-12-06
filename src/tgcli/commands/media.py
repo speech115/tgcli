@@ -123,6 +123,8 @@ def destination_for(name: str, requested: str | None) -> Path:
     path = (
         Path(requested).expanduser() if requested else Path.home() / "Downloads" / name
     )
+    if path.is_dir():
+        path = path / name
     if path.exists():
         raise PolicyError(f"output path already exists: {path}")
     return path
