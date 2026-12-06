@@ -91,7 +91,10 @@ def _resolve_peer(conn: sqlite3.Connection, chat: str) -> sqlite3.Row | None:
 
 
 def _entity_id(peer_id: int, kind: str | None) -> int:
-    if kind in ("channel", "broadcast", "megagroup", "forum") and peer_id <= -10**12:
+    if (
+        kind in ("channel", "broadcast", "megagroup", "forum")
+        and peer_id <= -1_000_000_000_000
+    ):
         return abs(peer_id) - 1_000_000_000_000
     if kind == "basic" and peer_id < 0:
         return abs(peer_id)
