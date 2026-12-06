@@ -354,6 +354,8 @@ def probe_path(db_path: Path) -> dict[str, Any]:
             "schema_version": schema_version(conn),
             "integrity": integrity_report(conn),
         }
+    except sqlite3.DatabaseError as exc:
+        return {"schema_version": None, "integrity": str(exc)}
     finally:
         conn.close()
 

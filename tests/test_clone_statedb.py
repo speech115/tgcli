@@ -331,3 +331,21 @@ def test_writing_context_reuses_one_connection_across_saves(tmp_path, monkeypatc
     assert loaded is not None
     assert len(loaded.id_map) == 25
     assert loaded.dest_for(25) == 125
+
+
+def test_probe_path_handles_database_error_during_integrity_check(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    s = _fresh()
+    s.record_mapping(1, 100)
+    state.save(s)
+    db_path = state.path_for(s.clone_id)
+
+    def broken_report(conn):
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(statedb, "integrity_report", broken_report)
+    report = statedb.probe_path(db_path)
+    assert report["schema_version"] is None
+    assert "malformed" in report["integrity"]
