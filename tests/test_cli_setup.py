@@ -520,7 +520,7 @@ def test_only_one_setup_runs_at_a_time(env, world, opened, capsys):
 
 
 def test_setup_ends_at_the_timeout(env, world, opened, capsys):
-    run = start(["setup", "--json", "--timeout", "3"], opened)
+    run = start(["setup", "--json", "--timeout", "1"], opened)
     enter_keys(run.browser)
 
     assert run.exit_code() == 1

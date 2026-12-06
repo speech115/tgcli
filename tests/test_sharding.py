@@ -44,3 +44,25 @@ def test_the_durations_report_is_read_per_test():
     )
 
     assert sharding.durations(report) == {"tests/test_a.py::test_x": 1.8}
+
+
+@settings(derandomize=True, deadline=None)
+@given(
+    ids=st.lists(st.text(min_size=1, max_size=6), unique=True, max_size=40),
+    weights=st.dictionaries(st.text(min_size=1, max_size=6), st.floats(0, 100)),
+    count=st.integers(1, 6),
+)
+def test_worker_order_is_a_deterministic_permutation(ids, weights, count):
+    perm = sharding.order_for_workers(ids, weights, count)
+
+    assert sorted(perm) == list(range(len(ids)))
+    assert perm == sharding.order_for_workers(list(ids), dict(weights), count)
+
+
+def test_worker_order_starts_each_slice_with_a_slow_test():
+    ids = ["fast1", "fast2", "slow1", "fast3", "slow2", "fast4"]
+    weights = {"slow1": 10.0, "slow2": 9.0}
+    ordered = [ids[i] for i in sharding.order_for_workers(ids, weights, 2)]
+
+    assert ordered[0] == "slow1"
+    assert ordered[3] == "slow2"

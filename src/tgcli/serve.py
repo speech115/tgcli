@@ -955,7 +955,9 @@ def listen(
             )
             != KEEP_BUSY
         ):
-            if shutdown_event is not None and shutdown_event.is_set():
+            if (
+                shutdown_event is not None and shutdown_event.is_set()
+            ) or keep_mod.fingerprint() != mark:
                 break
             _let_borrower_in(lock)
         elif keep_mod.alive(name):

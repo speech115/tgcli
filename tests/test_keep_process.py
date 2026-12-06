@@ -98,9 +98,9 @@ def test_reads_in_a_row_share_one_keeper_process(world):
 def test_the_timeout_covers_the_wait_for_a_busy_keeper(world):
     root, env = world
     assert run(env, "--json", "dialogs")[0] == 0
-    (root / "connects.delay").write_text("10")
+    (root / "connects.delay").write_text("4")
     busy = tg(env, "--json", "dialogs")
-    time.sleep(0.5)
+    time.sleep(0.4)
 
     started = time.monotonic()
     code, out, _ = run(env, "--json", "--timeout", "1", "dialogs")
@@ -108,7 +108,7 @@ def test_the_timeout_covers_the_wait_for_a_busy_keeper(world):
 
     assert code == 1
     assert json.loads(out)["error"]["code"] == "TIMEOUT"
-    assert took < 7, "it did not wait for the keeper to come free"
+    assert took < 3.2, "it did not wait for the keeper to come free"
     assert busy.wait(timeout=30) == 0
     run(env, "--json", "accounts", "list")
     rows = [(row["command"], row.get("error")) for row in journal(root)]
@@ -126,7 +126,7 @@ def test_an_interrupted_caller_stops_its_request_in_the_keeper(world):
     (root / "connects.delay").write_text("30")
 
     proc = tg(env, "--json", "dialogs")
-    time.sleep(1.0)
+    time.sleep(0.4)
     proc.send_signal(signal.SIGINT)
     proc.communicate(timeout=10)
 
@@ -152,7 +152,7 @@ def test_a_terminated_listener_leaves_no_socket(world):
         assert proc.poll() is None, proc.communicate()
         assert time.monotonic() < deadline, "the listener never listened"
         time.sleep(0.05)
-    time.sleep(1.0)
+    time.sleep(0.3)
 
     proc.send_signal(signal.SIGTERM)
     proc.communicate(timeout=10)

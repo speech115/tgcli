@@ -386,19 +386,31 @@ def config_env(tmp_path, monkeypatch):
 
 
 def pytest_collection_modifyitems(config, items):
-    spec = os.environ.get("TGCLI_TEST_SHARD")
-    if not spec:
-        return
     from tests import sharding
 
-    index, count = sharding.parse(spec)
-    shards = sharding.assign([item.nodeid for item in items], sharding.load(), count)
-    keep = [
-        item for item, shard in zip(items, shards, strict=True) if shard == index - 1
-    ]
-    dropped = [
-        item for item, shard in zip(items, shards, strict=True) if shard != index - 1
-    ]
-    if dropped:
-        config.hook.pytest_deselected(items=dropped)
-    items[:] = keep
+    weights = sharding.load()
+    spec = os.environ.get("TGCLI_TEST_SHARD")
+    if spec:
+        index, count = sharding.parse(spec)
+        shards = sharding.assign([item.nodeid for item in items], weights, count)
+        keep = [
+            item
+            for item, shard in zip(items, shards, strict=True)
+            if shard == index - 1
+        ]
+        dropped = [
+            item
+            for item, shard in zip(items, shards, strict=True)
+            if shard != index - 1
+        ]
+        if dropped:
+            config.hook.pytest_deselected(items=dropped)
+        items[:] = keep
+    if weights:
+        workerinput = getattr(config, "workerinput", None)
+        workers = int(workerinput["workercount"]) if workerinput else 1
+        if workers > 1:
+            perm = sharding.order_for_workers(
+                [item.nodeid for item in items], weights, workers
+            )
+            items[:] = [items[i] for i in perm]
