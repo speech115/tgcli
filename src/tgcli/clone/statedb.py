@@ -21,7 +21,7 @@ from typing import Any
 from tgcli.errors import PolicyError
 from tgcli.state_paths import create_private, ensure_parent_dir, restrict_file
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 META_FIELDS = (
     "version",
@@ -46,6 +46,8 @@ META_FIELDS = (
     "pinned_dest_id",
     "pin_occupied",
     "send_intents",
+    "source_pts",
+    "discussion_pts",
 )
 
 
@@ -59,6 +61,10 @@ class MapTable(StrEnum):
     ANCHOR_MAP = "anchor_map"
     CAPTION_REST_MAP = "caption_rest_map"
     DISCUSSION_CAPTION_REST_MAP = "discussion_caption_rest_map"
+    EDIT_MAP = "edit_map"
+    DISCUSSION_EDIT_MAP = "discussion_edit_map"
+    EDIT_DATES = "edit_dates"
+    DISCUSSION_EDIT_DATES = "discussion_edit_dates"
 
 
 Pending = tuple[MapTable, int, int | None]
@@ -87,7 +93,9 @@ CREATE TABLE IF NOT EXISTS meta (
     comments TEXT NOT NULL,
     pinned_dest_id INTEGER,
     pin_occupied INTEGER NOT NULL,
-    send_intents TEXT
+    send_intents TEXT,
+    source_pts INTEGER,
+    discussion_pts INTEGER
 );
 CREATE TABLE IF NOT EXISTS id_map (
     source INTEGER PRIMARY KEY,
@@ -117,6 +125,22 @@ CREATE TABLE IF NOT EXISTS discussion_caption_rest_map (
     source INTEGER PRIMARY KEY,
     dest INTEGER NOT NULL UNIQUE
 );
+CREATE TABLE IF NOT EXISTS edit_map (
+    source INTEGER PRIMARY KEY,
+    dest INTEGER NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS discussion_edit_map (
+    source INTEGER PRIMARY KEY,
+    dest INTEGER NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS edit_dates (
+    source INTEGER PRIMARY KEY,
+    dest INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS discussion_edit_dates (
+    source INTEGER PRIMARY KEY,
+    dest INTEGER NOT NULL
+);
 """
 
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -135,6 +159,18 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         "(source INTEGER PRIMARY KEY, dest INTEGER NOT NULL UNIQUE)",
     ),
     5: ("ALTER TABLE meta ADD COLUMN send_intents TEXT",),
+    6: (
+        "ALTER TABLE meta ADD COLUMN source_pts INTEGER",
+        "ALTER TABLE meta ADD COLUMN discussion_pts INTEGER",
+        "CREATE TABLE IF NOT EXISTS edit_map "
+        "(source INTEGER PRIMARY KEY, dest INTEGER NOT NULL UNIQUE)",
+        "CREATE TABLE IF NOT EXISTS discussion_edit_map "
+        "(source INTEGER PRIMARY KEY, dest INTEGER NOT NULL UNIQUE)",
+        "CREATE TABLE IF NOT EXISTS edit_dates "
+        "(source INTEGER PRIMARY KEY, dest INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS discussion_edit_dates "
+        "(source INTEGER PRIMARY KEY, dest INTEGER NOT NULL)",
+    ),
 }
 
 

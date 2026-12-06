@@ -62,6 +62,29 @@ class Leg[S: (SourcePostId, SourceCommentId), D: (DestPostId, DestCommentId)](AB
     def record_caption_rest(self, source_id: S, destination_id: D) -> None:
         """Record the message that carries the rest of a split caption."""
 
+    @abstractmethod
+    def record_edit(self, source_id: S, destination_id: D, edit_ts: int) -> None:
+        """Record an edit-history reply message and its applied edit timestamp."""
+
+    @abstractmethod
+    def record_edit_date(self, source_id: S, edit_ts: int) -> None:
+        """Record an applied in-place mutation timestamp without a new message."""
+
+    @abstractmethod
+    def last_edit_date(self, source_id: S) -> int:
+        """Return the last applied edit unix timestamp for ``source_id``, or 0."""
+
+    def record_raw_edit(self, source_raw: int, dest_raw: int, edit_ts: int) -> None:
+        self.record_edit(
+            self.source_id(source_raw), self.destination_id(dest_raw), edit_ts
+        )
+
+    def record_raw_edit_date(self, source_raw: int, edit_ts: int) -> None:
+        self.record_edit_date(self.source_id(source_raw), edit_ts)
+
+    def last_raw_edit_date(self, source_raw: int) -> int:
+        return self.last_edit_date(self.source_id(source_raw))
+
     def record_raw_caption_rest(self, source_raw: int, destination_raw: int) -> None:
         self.record_caption_rest(
             self.source_id(source_raw), self.destination_id(destination_raw)
@@ -121,6 +144,17 @@ class PostsLeg(Leg[SourcePostId, DestPostId]):
     ) -> None:
         self.clone_state.record_caption_rest(source_id, destination_id)
 
+    def record_edit(
+        self, source_id: SourcePostId, destination_id: DestPostId, edit_ts: int
+    ) -> None:
+        self.clone_state.record_edit(source_id, destination_id, edit_ts)
+
+    def record_edit_date(self, source_id: SourcePostId, edit_ts: int) -> None:
+        self.clone_state.record_edit_date(source_id, edit_ts)
+
+    def last_edit_date(self, source_id: SourcePostId) -> int:
+        return self.clone_state.edit_dates.get(source_id, 0)
+
     @property
     def cursor(self) -> int:
         return self.clone_state.cursor
@@ -168,6 +202,17 @@ class DiscussionLeg(Leg[SourceCommentId, DestCommentId]):
         self, source_id: SourceCommentId, destination_id: DestCommentId
     ) -> None:
         self.clone_state.record_discussion_caption_rest(source_id, destination_id)
+
+    def record_edit(
+        self, source_id: SourceCommentId, destination_id: DestCommentId, edit_ts: int
+    ) -> None:
+        self.clone_state.record_discussion_edit(source_id, destination_id, edit_ts)
+
+    def record_edit_date(self, source_id: SourceCommentId, edit_ts: int) -> None:
+        self.clone_state.record_discussion_edit_date(source_id, edit_ts)
+
+    def last_edit_date(self, source_id: SourceCommentId) -> int:
+        return self.clone_state.discussion_edit_dates.get(source_id, 0)
 
     @property
     def cursor(self) -> int:

@@ -180,3 +180,63 @@ def place(reply_to, destination_topic_id: int):
         return types.InputReplyToMessage(reply_to_msg_id=destination_topic_id)
     reply_to.top_msg_id = destination_topic_id
     return reply_to
+
+
+async def edit_topic(
+    mutate,
+    destination,
+    clone_state,
+    source_topic_id: int,
+    *,
+    account_alias: str,
+    title: str | None = None,
+    icon_emoji_id: int | None = None,
+    closed: bool | None = None,
+    hidden: bool | None = None,
+) -> bool:
+    """Mirror a forum topic rename, close, hide, or icon change onto destination."""
+    dest_topic_id = clone_state.topic_dest_for(source_topic_id)
+    if dest_topic_id is None:
+        return False
+    if all(v is None for v in (title, icon_emoji_id, closed, hidden)):
+        return False
+    request = functions.messages.EditForumTopicRequest(
+        peer=destination,
+        topic_id=dest_topic_id,
+        title=title,
+        icon_emoji_id=icon_emoji_id,
+        closed=closed,
+        hidden=hidden,
+    )
+    safety.append_audit(
+        "clone-sync-topic-edit",
+        account_alias,
+        {"clone_id": clone_state.clone_id, "source_topic_id": source_topic_id},
+    )
+    try:
+        await mutate(request)
+    except telethon_errors.ChatNotModifiedError:
+        return False
+    except (
+        telethon_errors.PremiumAccountRequiredError,
+        telethon_errors.DocumentInvalidError,
+        telethon_errors.ChatAdminRequiredError,
+        telethon_errors.BadRequestError,
+    ) as exc:
+        if icon_emoji_id is None or not _icon_emoji_refusal(exc):
+            raise
+        if all(v is None for v in (title, closed, hidden)):
+            return False
+        fallback = functions.messages.EditForumTopicRequest(
+            peer=destination,
+            topic_id=dest_topic_id,
+            title=title,
+            icon_emoji_id=None,
+            closed=closed,
+            hidden=hidden,
+        )
+        try:
+            await mutate(fallback)
+        except telethon_errors.ChatNotModifiedError:
+            return False
+    return True

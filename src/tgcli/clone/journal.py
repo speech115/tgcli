@@ -66,6 +66,10 @@ async def guard_tail(
         if len(unexpected) == len(sources):
             if intent["kind"] == "rest":
                 leg.record_raw_caption_rest(sources[0], unexpected[0].id)
+            elif intent["kind"] == "edit":
+                leg.record_raw_edit(
+                    sources[0], unexpected[0].id, leg.last_raw_edit_date(sources[0])
+                )
             else:
                 for source_id, item in zip(sources, unexpected, strict=True):
                     leg.record_raw_mapping(source_id, item.id)
