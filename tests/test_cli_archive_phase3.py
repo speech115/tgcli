@@ -851,6 +851,10 @@ def test_sync_new_private_dialog_enters_sync_state(config_env, monkeypatch, caps
     user = archive_user(user_id=9, username="carol", first="Carol")
 
     class NewPeerClient(FakeClient):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.get_entity_calls: list[object] = []
+
         async def __call__(self, request):
             self.call_requests.append(request)
             if isinstance(request, GetStateRequest):
@@ -869,6 +873,7 @@ def test_sync_new_private_dialog_enters_sync_state(config_env, monkeypatch, caps
             raise AssertionError(request)
 
         async def get_entity(self, key):
+            self.get_entity_calls.append(key)
             if key in (9, "carol", "@carol") or key == user:
                 return user
             return await super().get_entity(key)
@@ -889,12 +894,14 @@ def test_sync_new_private_dialog_enters_sync_state(config_env, monkeypatch, caps
     assert main(["archive", "sync", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["applied"]["inserted"] >= 1
+    assert client.get_entity_calls == []
     conn = store_mod.connect(archive_cmd.db_path("main"))
     try:
         state = store_mod.get_sync_state(conn, 9)
         assert state is not None
         assert state["kind"] == "user"
-        assert state["username"] == "carol" or state["title"] == "Carol"
+        assert state["username"] == "carol"
+        assert state["title"] == "Carol"
     finally:
         conn.close()
 

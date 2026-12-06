@@ -428,3 +428,25 @@ async def test_long_flood_records_per_method_cooldown_across_clients(
     assert isinstance(result, types.messages.AffectedMessages)
     assert other_sender.calls == 1
     assert sleeps == []
+
+
+def test_enable_session_wal_switches_sqlite_session_to_wal(tmp_path):
+    import sqlite3
+
+    from tgcli.client import _enable_session_wal
+
+    session_path = tmp_path / "wal-test.session"
+    tg = session._make_client(session_path, ACCOUNT)
+    _enable_session_wal(tg.session)
+
+    conn = sqlite3.connect(session_path)
+    try:
+        mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+    finally:
+        conn.close()
+    assert str(mode).lower() == "wal"
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{session_path}{suffix}")
+        if sidecar.exists():
+            assert sidecar.stat().st_mode & 0o777 == 0o600
+    tg.session.close()

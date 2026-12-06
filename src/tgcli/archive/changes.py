@@ -12,6 +12,7 @@ the chats that moved through a dialog poll.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 from telethon import errors as telethon_errors, utils
 from telethon.tl import types
@@ -36,6 +37,7 @@ from telethon.tl.types.updates import (
     DifferenceTooLong,
 )
 
+from tgcli.archive import scope as scope_mod
 from tgcli.archive.changes_cursor import ChangesCursor
 from tgcli.messages import message_to_dict
 from tgcli.tg_errors import RUN_ABORTING_ERRORS
@@ -151,9 +153,23 @@ def _map_difference_events(
     return events
 
 
+def _extract_users(result) -> dict[int, dict[str, Any]]:
+    extracted: dict[int, dict[str, Any]] = {}
+    for user in getattr(result, "users", None) or ():
+        uid = getattr(user, "id", None)
+        if not isinstance(uid, int):
+            continue
+        title = scope_mod.entity_title(user)
+        username = getattr(user, "username", None)
+        extracted[uid] = {"title": title, "username": username}
+    return extracted
+
+
 async def _poll_common(
     tg, cursor: ChangesCursor, *, skipped: dict, private_deletes: bool = False
-) -> tuple[list[dict], ChangesCursor, bool, list, BaseException | None]:
+) -> tuple[
+    list[dict], dict[int, dict[str, Any]], ChangesCursor, bool, list, BaseException | None
+]:
     """Read the difference slice by slice.
 
     A flood or a lost connection after the first slice ends the pass with the
@@ -161,6 +177,7 @@ async def _poll_common(
     keep them; one on the first request propagates.
     """
     events: list[dict] = []
+    users: dict[int, dict[str, Any]] = {}
     too_long = False
     requests: list = []
     interrupted: BaseException | None = None
@@ -197,6 +214,7 @@ async def _poll_common(
             )
             break
         if isinstance(result, (Difference, DifferenceSlice)):
+            users.update(_extract_users(result))
             events.extend(
                 _map_difference_events(
                     result,
@@ -218,6 +236,7 @@ async def _poll_common(
         break
     return (
         events,
+        users,
         ChangesCursor(pts=pts, qts=qts, date=date, seq=seq),
         too_long,
         requests,
@@ -244,12 +263,13 @@ async def once(
     slice; the events and cursor then cover the slices read before it.
     """
     skipped: dict[str, int] = {}
-    events, cursor, too_long, requests, interrupted = await _poll_common(
+    events, users, cursor, too_long, requests, interrupted = await _poll_common(
         tg, cursor, skipped=skipped, private_deletes=private_deletes
     )
     return (
         {
             "events": events,
+            "users": users,
             "too_long": too_long,
             "skipped": skipped,
             "interrupted": interrupted,

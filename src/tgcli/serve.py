@@ -21,6 +21,7 @@ import argparse
 import asyncio
 import contextlib
 import fcntl
+import importlib
 import io
 import json
 import math
@@ -94,6 +95,14 @@ def invoke(argv: list[str], parser: argparse.ArgumentParser, stdin: str = "") ->
     return {"exit_code": code, "stdout": out.getvalue(), "stderr": err.getvalue()}
 
 
+def _new_event_loop() -> asyncio.AbstractEventLoop:
+    try:
+        uvloop = importlib.import_module("uvloop")
+    except ImportError:
+        return asyncio.new_event_loop()
+    return uvloop.new_event_loop()
+
+
 @contextlib.contextmanager
 def _holding(
     account: Account, role: str | None, *, updates: bool = False
@@ -107,7 +116,7 @@ def _holding(
         finally:
             loop.run(held.__aexit__(None, None, None))
         return
-    event_loop = asyncio.new_event_loop()
+    event_loop = _new_event_loop()
     thread = threading.Thread(
         target=event_loop.run_forever, name="tg-serve", daemon=True
     )
@@ -832,7 +841,7 @@ def daemon(
         mark = keep_mod.fingerprint()
         parser = build_parser()
         gate = _EnvGate(keep_mod.tgcli_env())
-        event_loop = asyncio.new_event_loop()
+        event_loop = _new_event_loop()
         loop_thread = threading.Thread(
             target=event_loop.run_forever, name="tg-daemon-loop", daemon=True
         )

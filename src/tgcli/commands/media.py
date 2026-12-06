@@ -128,6 +128,19 @@ def destination_for(name: str, requested: str | None) -> Path:
 
 
 async def _resolve_private_entity(tg, channel_id: int, account_alias: str):
+    marked = -1_000_000_000_000 - channel_id
+    try:
+        input_entity = await tg.get_input_entity(marked)
+        fetched = await tg(functions.channels.GetChannelsRequest([input_entity]))
+        for chat in getattr(fetched, "chats", None) or ():
+            if isinstance(chat, types.Channel) and chat.id == channel_id:
+                return chat
+    except (
+        ValueError,
+        telethon_errors.ChannelInvalidError,
+        telethon_errors.ChannelPrivateError,
+    ):
+        pass
     async for dialog in tg.iter_dialogs():
         entity = dialog.entity
         if isinstance(entity, types.Channel) and entity.id == channel_id:
