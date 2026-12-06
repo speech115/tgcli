@@ -391,17 +391,12 @@ async def fetch_media(
         if len(chunk) == 1:
             outcomes = [await _download_row(chunk[0])]
         else:
-            outcomes: list[Any] = [None] * len(chunk)
-
-            async def _slot(idx: int, item: sqlite3.Row) -> None:
-                outcomes[idx] = await _download_row(item)
-
             try:
                 async with asyncio.TaskGroup() as group:
-                    for idx, item in enumerate(chunk):
-                        group.create_task(_slot(idx, item))
+                    tasks = [group.create_task(_download_row(item)) for item in chunk]
             except ExceptionGroup as eg:
                 raise eg.exceptions[0] from eg
+            outcomes = [task.result() for task in tasks]
         stop_transient = False
         flood_hit = None
         abort_hit = None
