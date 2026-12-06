@@ -43,28 +43,19 @@ from telethon.tl import types
 
 from tgcli import (
     cli,
-    deadline,
-    invocations,
+    env as env_mod,
     keep as keep_mod,
     loop,
     output,
-    pace,
-    preflight,
     registry,
     safety,
     session,
 )
 from tgcli.archive import live_push
 from tgcli.commands import archive as archive_commands
-from tgcli.config import Account, load_config, resolve_account
-from tgcli.errors import (
-    CommandTimeoutError,
-    ConfigError,
-    PartialFailure,
-    TgcliError,
-)
-from tgcli.formatting import mask_phones_in_text
-from tgcli.parser import build_parser, command_key, command_path
+from tgcli.config import Account, Config, load_config, resolve_account
+from tgcli.errors import ConfigError, TgcliError
+from tgcli.parser import build_parser, command_key
 from tgcli.state_paths import ensure_state_dir
 
 RESERVED_FLAGS = frozenset({"--account", "--session-role"})
@@ -102,36 +93,26 @@ def handle(line: str, prefix: list[str], parser: argparse.ArgumentParser) -> dic
     return invoke([*prefix, "--json", *argv], parser, request.get("stdin", ""))
 
 
-def _error_line(err: TgcliError) -> str:
-    payload = {
-        "error": {
-            "code": err.code,
-            "message": mask_phones_in_text(str(err)),
-            **err.details,
-        }
-    }
-    return output._json_line(payload)
-
-
 def _fast_invoke_kept_json(
-    argv: list[str], parser: argparse.ArgumentParser
+    argv: list[str],
+    parser: argparse.ArgumentParser,
+    *,
+    parsed: argparse.Namespace | None = None,
+    config: Config | None = None,
 ) -> dict | None:
-    """Direct execution path for kept `--json` reads inside `tg-serve`.
-
-    Avoids stdout/stdin `StringIO` capture, signal-handler churn, and
-    double-buffering while preserving the exact `cli.main` exit code, JSON
-    envelope, `invocations.jsonl` record, and stderr warnings.
-    """
+    """Direct execution path for kept `--json` reads inside `tg-serve`."""
     if cli.HELP_TOKENS.intersection(argv):
         return None
-    try:
-        with (
-            output.redirect_stdout(io.StringIO()),
-            output.redirect_stderr(io.StringIO()),
-        ):
-            args = parser.parse_args(argv)
-    except SystemExit:
-        return None
+    args = parsed
+    if args is None:
+        try:
+            with (
+                output.redirect_stdout(io.StringIO()),
+                output.redirect_stderr(io.StringIO()),
+            ):
+                args = parser.parse_args(argv)
+        except SystemExit:
+            return None
     if (
         command_key(args) not in keep_mod.KEPT
         or not getattr(args, "json", False)
@@ -141,76 +122,7 @@ def _fast_invoke_kept_json(
     spec = registry.lookup(args)
     if spec.emit == "none":
         return None
-    cli._apply_global_defaults(args)
-    pace.reset(getattr(args, "max_runtime", None))
-    started = time.monotonic()
-    exit_code = 1
-    error_code = None
-    error_site = error_type = None
-    retry_after = None
-    result_data: dict | None = None
-    envelope: TgcliError | None = None
-    stdout_text = ""
-    err_buf = io.StringIO()
-    with output.redirect_stderr(err_buf):
-        try:
-            with deadline.armed(args.timeout):
-                preflight.prepare(parser, args, spec)
-                data = cli._execute(args, spec)
-            result_data = data
-            stdout_text = output._json_line(data)
-            exit_code = 0
-        except SystemExit:
-            error_code = "USAGE"
-            exit_code = 1
-            envelope = cli.UsageError("invalid arguments")
-        except PartialFailure as err:
-            error_code = err.code
-            exit_code = err.exit_code
-            retry_after = err.cause.details.get("retry_after")
-            stdout_text = output._json_line(err.data)
-        except deadline.AlarmFired:
-            envelope = CommandTimeoutError("invocation deadline exceeded")
-            error_code = envelope.code
-            exit_code = envelope.exit_code
-        except TgcliError as err:
-            error_code = err.code
-            error_site = cli._error_site(err)
-            exit_code = err.exit_code
-            retry_after = err.details.get("retry_after")
-            envelope = err
-        except Exception as err:
-            error_code = "RUNTIME"
-            error_site, error_type = cli._error_site(err), type(err).__name__
-            exit_code = 1
-            envelope = TgcliError(str(err) or type(err).__name__)
-        except BaseException as err:
-            interrupted = isinstance(err, KeyboardInterrupt)
-            error_code = "INTERRUPTED" if interrupted else "UNHANDLED"
-            exit_code = 130 if interrupted else 1
-            raise
-        finally:
-            duration_ms = int((time.monotonic() - started) * 1000)
-            if envelope is not None:
-                line = _error_line(envelope)
-                stdout_text = line
-                err_buf.write(line)
-            stop_reason = None
-            if isinstance(result_data, dict):
-                stop_reason = result_data.get("stop_reason")
-            invocations.log_invocation(
-                command=command_path(parser, args),
-                account=args.account,
-                role=getattr(args, "session_role", None),
-                exit_code=exit_code,
-                error=error_code,
-                error_site=error_site,
-                error_type=error_type,
-                duration_ms=duration_ms,
-                retry_after=retry_after,
-                stop_reason=stop_reason,
-            )
-    return {"exit_code": exit_code, "stdout": stdout_text, "stderr": err_buf.getvalue()}
+    return cli.run_parsed_json(args, spec, parser, config=config)
 
 
 def invoke(argv: list[str], parser: argparse.ArgumentParser, stdin: str = "") -> dict:
@@ -394,64 +306,22 @@ RELEASE_POLL_SECONDS = 1.0
 _DECLINED = {"declined": True}
 
 
-class _EnvGate:
-    """Allow concurrent requests sharing one TGCLI_* env; serialize changes."""
-
-    def __init__(self, base_env: dict[str, str]) -> None:
-        self._cond = threading.Condition()
-        self._base_env = dict(base_env)
-        self._current_env = dict(base_env)
-        self._active = 0
-        self._exclusive = False
-        self._waiting_exclusive = 0
-
-    @contextlib.contextmanager
-    def shared(self, env: dict[str, str]) -> Generator[None]:
-        with self._cond:
-            while (
-                self._exclusive
-                or self._waiting_exclusive > 0
-                or (self._active > 0 and self._current_env != env)
-            ):
-                self._cond.wait()
-            if self._current_env != env:
-                _set_tgcli_env(env)
-                self._current_env = dict(env)
-            self._active += 1
-        try:
-            yield
-        finally:
-            with self._cond:
-                self._active -= 1
-                if self._active == 0:
-                    if self._current_env != self._base_env:
-                        _set_tgcli_env(self._base_env)
-                        self._current_env = dict(self._base_env)
-                    self._cond.notify_all()
-
-    @contextlib.contextmanager
-    def exclusive(self) -> Generator[None]:
-        with self._cond:
-            self._waiting_exclusive += 1
-            try:
-                while self._exclusive or self._active > 0:
-                    self._cond.wait()
-                self._exclusive = True
-            finally:
-                self._waiting_exclusive -= 1
-            if self._current_env != self._base_env:
-                _set_tgcli_env(self._base_env)
-                self._current_env = dict(self._base_env)
-        try:
-            yield
-        finally:
-            with self._cond:
-                self._exclusive = False
-                self._cond.notify_all()
-
-    def restore(self) -> None:
-        with self.exclusive():
-            pass
+@contextlib.contextmanager
+def _listen_marker(name: str, active: bool) -> Generator[None]:
+    """Hold an exclusive flock on `<name>.listen` while a push listener is live."""
+    if not active:
+        yield
+        return
+    marker_path = keep_mod.listen_lock_path(name)
+    handle = marker_path.open("w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        handle.close()
+        marker_path.unlink(missing_ok=True)
 
 
 def keep(
@@ -461,7 +331,6 @@ def keep(
     listener: Listener | None = None,
     *,
     shared_parser: argparse.ArgumentParser | None = None,
-    shared_gate: _EnvGate | None = None,
     shutdown_event: threading.Event | None = None,
 ) -> int:
     """Hold one session and answer kept commands until idle or asked to go.
@@ -487,7 +356,10 @@ def keep(
             and threading.current_thread() is threading.main_thread()
         ):
             signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0))
-        with _holding(account, role, updates=listener is not None) as tg:
+        with (
+            _holding(account, role, updates=listener is not None) as tg,
+            _listen_marker(name, listener is not None),
+        ):
             path.unlink(missing_ok=True)
             keep_mod.release_path(name).unlink(missing_ok=True)
             if listener is not None:
@@ -503,7 +375,6 @@ def keep(
                     name,
                     idle,
                     listener,
-                    shared_gate=shared_gate,
                     shutdown_event=shutdown_event,
                 )
             finally:
@@ -520,12 +391,9 @@ def _keep_loop(
     idle: float,
     listener: Listener | None = None,
     *,
-    shared_gate: _EnvGate | None = None,
     shutdown_event: threading.Event | None = None,
 ) -> None:
     mark = keep_mod.fingerprint()
-    owns_gate = shared_gate is None
-    gate = shared_gate if shared_gate is not None else _EnvGate(keep_mod.tgcli_env())
     state_lock = threading.Lock()
     wall, mono = time.time(), time.monotonic()
     in_flight = 0
@@ -551,9 +419,7 @@ def _keep_loop(
                             loop.cancellable() as token,
                             _cancel_on_hangup(conn, token),
                         ):
-                            reply, stop = answer(
-                                request, parser, name, mark, env_gate=gate
-                            )
+                            reply, stop = answer(request, parser, name, mark)
                     except KeyboardInterrupt:
                         reply = None
                 if reply is not None:
@@ -591,8 +457,7 @@ def _keep_loop(
                     if listener.due(time.monotonic()) or listener.clone_due(
                         time.monotonic()
                     ):
-                        with gate.exclusive():
-                            listener.tick()
+                        listener.tick()
                         with state_lock:
                             wall, mono = time.time(), time.monotonic()
                 timeout = min(
@@ -630,8 +495,6 @@ def _keep_loop(
                 executor.submit(serve_conn, conn)
     finally:
         executor.shutdown(wait=True)
-        if owns_gate:
-            gate.restore()
         with contextlib.suppress(OSError):
             os.close(wake_r)
         with contextlib.suppress(OSError):
@@ -714,7 +577,14 @@ def _update_peer_id(update: object) -> int | None:
     if isinstance(update, (types.UpdateNewMessage, types.UpdateEditMessage)):
         peer = getattr(update.message, "peer_id", None)
         return telethon_utils.get_peer_id(peer) if peer is not None else None
+    if isinstance(update, types.UpdateShortMessage):
+        return telethon_utils.get_peer_id(types.PeerUser(update.user_id))
+    if isinstance(update, types.UpdateShortChatMessage):
+        return telethon_utils.get_peer_id(types.PeerChat(update.chat_id))
     return None
+
+
+_READ_INBOX_UPDATES = (types.UpdateReadHistoryInbox, types.UpdateReadChannelInbox)
 
 
 def archivable(update: object, channels: frozenset[int]) -> bool:
@@ -772,6 +642,15 @@ class Listener:
         self._transcribe_thread: threading.Thread | None = None
         self._syncing = False
         self.guard = threading.Lock()
+        self._push_lock: asyncio.Lock | None = None
+        self._push_lock_loop: asyncio.AbstractEventLoop | None = None
+
+    def _get_push_lock(self) -> asyncio.Lock:
+        running = asyncio.get_running_loop()
+        if self._push_lock is None or self._push_lock_loop is not running:
+            self._push_lock = asyncio.Lock()
+            self._push_lock_loop = running
+        return self._push_lock
 
     def attach(self, tg: Any, parser: argparse.ArgumentParser) -> None:
         self.parser = parser
@@ -788,15 +667,18 @@ class Listener:
 
     async def on_update(self, update: object) -> None:
         now = time.monotonic()
-        if archivable(update, self.channels):
+        is_read_inbox = isinstance(update, _READ_INBOX_UPDATES)
+        if is_read_inbox or archivable(update, self.channels):
             with self.guard:
                 syncing = self._syncing
-            outcome = (
-                "fallback"
-                if syncing
-                else live_push.apply_push(self.alias, update, self.channels)
-            )
-            if outcome not in ("applied", "duplicate"):
+            if syncing:
+                outcome = "fallback"
+            else:
+                async with self._get_push_lock():
+                    outcome = await asyncio.to_thread(
+                        live_push.apply_push, self.alias, update, self.channels
+                    )
+            if not is_read_inbox and outcome not in ("applied", "duplicate"):
                 with self.guard:
                     self.first = self.first if self.first is not None else now
                     self.last = now
@@ -920,7 +802,6 @@ def listen(
     *,
     clone_sync: bool = False,
     shared_parser: argparse.ArgumentParser | None = None,
-    shared_gate: _EnvGate | None = None,
     shutdown_event: threading.Event | None = None,
 ) -> int:
     """Hold the session for good and keep its archive current (ADR-0134).
@@ -950,7 +831,6 @@ def listen(
                 math.inf,
                 listener,
                 shared_parser=shared_parser,
-                shared_gate=shared_gate,
                 shutdown_event=shutdown_event,
             )
             != KEEP_BUSY
@@ -990,7 +870,6 @@ def daemon(
             signal.signal(signal.SIGINT, lambda signum, frame: stop.set())
         mark = keep_mod.fingerprint()
         parser = build_parser()
-        gate = _EnvGate(keep_mod.tgcli_env())
         event_loop = _new_event_loop()
         loop_thread = threading.Thread(
             target=event_loop.run_forever, name="tg-daemon-loop", daemon=True
@@ -1021,7 +900,6 @@ def daemon(
                             kwargs={
                                 "clone_sync": enable_clone,
                                 "shared_parser": parser,
-                                "shared_gate": gate,
                                 "shutdown_event": stop,
                             },
                             name=f"tg-daemon-{account.alias}",
@@ -1033,7 +911,6 @@ def daemon(
                 stop.set()
                 for thread in workers.values():
                     thread.join(timeout=10)
-                gate.restore()
         finally:
             event_loop.call_soon_threadsafe(event_loop.stop)
             loop_thread.join(timeout=5)
@@ -1046,7 +923,6 @@ def _run_daemon_account(
     *,
     clone_sync: bool,
     shared_parser: argparse.ArgumentParser,
-    shared_gate: _EnvGate,
     shutdown_event: threading.Event,
 ) -> None:
     try:
@@ -1055,7 +931,6 @@ def _run_daemon_account(
             role,
             clone_sync=clone_sync,
             shared_parser=shared_parser,
-            shared_gate=shared_gate,
             shutdown_event=shutdown_event,
         )
     except Exception as exc:
@@ -1131,8 +1006,6 @@ def answer(
     parser: argparse.ArgumentParser,
     name: str,
     mark: str,
-    *,
-    env_gate: _EnvGate | None = None,
 ) -> tuple[dict, bool]:
     """The reply to one keeper request, and whether the keeper must exit.
 
@@ -1157,14 +1030,20 @@ def answer(
         return _DECLINED, False
     if any(env.get(n) != os.environ.get(n) for n in keep_mod.SHARED_ENV):
         return _DECLINED, False
-    scope = env_gate.shared(env) if env_gate is not None else _environment(env)
-    with scope:
-        if not _is_kept(parser, argv, name):
+    with env_mod.override(env):
+        matched = _parse_kept(parser, argv, name)
+        if matched is None:
             return _DECLINED, False
+        parsed, config = matched
+        fast = _fast_invoke_kept_json(argv, parser, parsed=parsed, config=config)
+        if fast is not None:
+            return fast, False
         return invoke(argv, parser), False
 
 
-def _is_kept(parser: argparse.ArgumentParser, argv: list[str], name: str) -> bool:
+def _parse_kept(
+    parser: argparse.ArgumentParser, argv: list[str], name: str
+) -> tuple[argparse.Namespace, Config] | None:
     try:
         with (
             output.redirect_stdout(io.StringIO()),
@@ -1172,28 +1051,14 @@ def _is_kept(parser: argparse.ArgumentParser, argv: list[str], name: str) -> boo
         ):
             args = parser.parse_args(argv)
         if command_key(args) not in keep_mod.KEPT:
-            return False
-        account = resolve_account(load_config(), getattr(args, "account", None))
+            return None
+        config = load_config()
+        account = resolve_account(config, getattr(args, "account", None))
     except (SystemExit, TgcliError):
-        return False
-    return keep_mod.key(account.session, getattr(args, "session_role", None)) == name
-
-
-@contextlib.contextmanager
-def _environment(env: dict[str, str]) -> Generator[None]:
-    """Run the block under the caller's `TGCLI_*` variables, not the keeper's."""
-    saved = keep_mod.tgcli_env()
-    _set_tgcli_env(env)
-    try:
-        yield
-    finally:
-        _set_tgcli_env(saved)
-
-
-def _set_tgcli_env(env: dict[str, str]) -> None:
-    for variable in keep_mod.tgcli_env():
-        del os.environ[variable]
-    os.environ.update(env)
+        return None
+    if keep_mod.key(account.session, getattr(args, "session_role", None)) != name:
+        return None
+    return args, config
 
 
 def _reply(replies: IO[str], payload: dict) -> None:

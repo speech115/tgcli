@@ -527,3 +527,101 @@ def test_in_scope_channel_push_writes_archive_without_sync(env, monkeypatch):
         wait_for(lambda: syncs(env) == 2, "channel pts gap must trigger archive sync")
     finally:
         running.stop(monkeypatch)
+
+
+def test_update_peer_id_recognizes_short_private_and_chat_updates():
+    short_dm = types.UpdateShortMessage(
+        id=1,
+        user_id=7,
+        message="hi",
+        pts=2,
+        pts_count=1,
+        date=dt.datetime(2026, 1, 2, tzinfo=dt.UTC),
+    )
+    short_chat = types.UpdateShortChatMessage(
+        id=2,
+        from_id=7,
+        chat_id=99,
+        message="yo",
+        pts=3,
+        pts_count=1,
+        date=dt.datetime(2026, 1, 2, tzinfo=dt.UTC),
+    )
+    assert serve._update_peer_id(short_dm) == 7
+    assert serve._update_peer_id(short_chat) == -99
+
+
+def test_listener_on_update_does_not_block_event_loop(env, monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_apply(*args, **kwargs):
+        started.set()
+        release.wait(timeout=2.0)
+        return "applied"
+
+    monkeypatch.setattr(serve.live_push, "apply_push", slow_apply)
+    listener = serve.Listener("main", ["--account", "main"])
+    listener.synced = time.monotonic()
+
+    async def scenario() -> bool:
+        task = asyncio.create_task(listener.on_update(new_message(types.PeerUser(7))))
+        await asyncio.sleep(0.05)
+        ran_while_blocked = started.is_set() and not task.done()
+        release.set()
+        await task
+        return ran_while_blocked
+
+    assert asyncio.run(scenario()) is True
+
+
+def test_daemon_kept_reads_do_not_block_during_background_sync(
+    env, monkeypatch, capsys
+):
+    two = CONFIG + (
+        '\n[accounts.spare]\napi_id = 12345\napi_hash = "abcdef0123456789"\n'
+    )
+    (env / "config.toml").write_text(two)
+    sessions = env / "state" / "sessions"
+    sessions.mkdir(parents=True, exist_ok=True)
+    (sessions / "main.session").write_bytes(b"x")
+    (sessions / "spare.session").write_bytes(b"x")
+
+    sync_entered = threading.Event()
+    sync_release = threading.Event()
+    orig_invoke = serve.invoke
+
+    def blocking_sync(argv, parser, stdin=""):
+        if "archive" in argv and "sync" in argv and "--account" in argv:
+            idx = argv.index("--account")
+            if argv[idx + 1] == "spare":
+                sync_entered.set()
+                sync_release.wait(timeout=3.0)
+                return {"exit_code": 0, "stdout": "{}\n", "stderr": ""}
+        return orig_invoke(argv, parser, stdin)
+
+    monkeypatch.setattr(serve, "invoke", blocking_sync)
+    monkeypatch.setattr(serve, "DAEMON_SCAN_SECONDS", 0.05)
+    monkeypatch.setattr(
+        session,
+        "_make_client",
+        lambda path, account, mutation_safe=False, updates=False: ConnectingClient(),
+    )
+
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=lambda: serve.daemon(shutdown_event=stop), daemon=True
+    )
+    thread.start()
+    try:
+        wait_for(lambda: sync_entered.is_set(), "spare sync never started")
+        wait_for(lambda: keep.socket_path("main").exists(), "main socket not ready")
+        capsys.readouterr()
+        t0 = time.monotonic()
+        assert keep.try_kept(["--account", "main", "--json", "dialogs"]) == 0
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.0, f"kept read blocked on spare sync ({elapsed:.2f}s)"
+    finally:
+        sync_release.set()
+        stop.set()
+        thread.join(timeout=10)

@@ -10,9 +10,11 @@ import os
 from pathlib import Path
 from typing import IO
 
+from tgcli import env
+
 
 def state_dir() -> Path:
-    return Path(os.environ.get("TGCLI_STATE_DIR", "~/.local/state/tgcli")).expanduser()
+    return Path(env.get("TGCLI_STATE_DIR") or "~/.local/state/tgcli").expanduser()
 
 
 def _repair_mode(path: Path, mode: int) -> None:

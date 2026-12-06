@@ -201,3 +201,102 @@ def test_live_push_updates_cached_dialog_timestamp_and_unread(
     assert cached["source"] == "archive"
     assert cached["dialogs"][0]["last_message_at"] == newer.isoformat()
     assert cached["dialogs"][0]["unread"] == 1
+
+
+def test_live_listener_keeps_archive_and_dialogs_fresh_beyond_120s(
+    tmp_path, monkeypatch, capsys
+):
+    from tests.fakes.archive import archive_dialog
+    from tgcli import keep
+
+    _seed_fresh_archive(tmp_path, monkeypatch, age_seconds=5)
+    capsys.readouterr()
+    alice = archive_user(user_id=7, username="alice", first="Alice")
+    make_session_fake(monkeypatch, archive_client(dialogs=[archive_dialog(alice)]))
+    assert main(["--json", "dialogs", "--limit", "10"]) == 0
+    capsys.readouterr()
+
+    stale_iso = (datetime.now(UTC) - timedelta(seconds=600)).isoformat()
+    conn = store_mod.connect(archive_cmd.db_path("main"))
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE account_sync SET last_sync_at = ? WHERE id = 1", (stale_iso,)
+            )
+            conn.execute(
+                "UPDATE dialogs_cache_meta SET updated_at = ? WHERE id = 1",
+                (stale_iso,),
+            )
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(keep, "listener_alive", lambda name: True, raising=False)
+    block_telegram_session(monkeypatch)
+
+    assert main(["--json", "read", "@alice", "--limit", "5"]) == 0
+    read_payload = json.loads(capsys.readouterr().out)
+    assert read_payload["source"] == "archive"
+    assert [m["id"] for m in read_payload["messages"]] == [2, 1]
+
+    assert main(["--json", "dialogs", "--limit", "10"]) == 0
+    dialogs_payload = json.loads(capsys.readouterr().out)
+    assert dialogs_payload["source"] == "archive"
+    assert dialogs_payload["dialogs"][0]["id"] == 7
+
+
+def test_short_message_push_writes_archive_and_read_inbox_clears_unread(
+    tmp_path, monkeypatch, capsys
+):
+    from telethon.tl import types
+
+    from tests.fakes.archive import archive_dialog
+    from tgcli.archive import changes_cursor, live_push
+    from tgcli.archive.changes_cursor import ChangesCursor
+
+    _seed_fresh_archive(tmp_path, monkeypatch, age_seconds=5)
+    capsys.readouterr()
+    alice = archive_user(user_id=7, username="alice", first="Alice")
+    make_session_fake(monkeypatch, archive_client(dialogs=[archive_dialog(alice)]))
+    assert main(["--json", "dialogs", "--limit", "10"]) == 0
+    capsys.readouterr()
+
+    conn = store_mod.connect(archive_cmd.db_path("main"))
+    try:
+        cursor = ChangesCursor(pts=19, qts=1, date=1_735_689_600, seq=1)
+        store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
+        conn.commit()
+    finally:
+        conn.close()
+
+    newer = datetime(2026, 6, 2, 12, 0, tzinfo=UTC)
+    short = types.UpdateShortMessage(
+        id=101,
+        user_id=7,
+        message="short dm push",
+        pts=20,
+        pts_count=1,
+        date=newer,
+        out=False,
+    )
+    assert live_push.apply_push("main", short, frozenset()) == "applied"
+
+    read_upd = types.UpdateReadHistoryInbox(
+        peer=types.PeerUser(7),
+        max_id=101,
+        still_unread_count=0,
+        pts=21,
+        pts_count=1,
+    )
+    assert live_push.apply_push("main", read_upd, frozenset()) == "applied"
+
+    block_telegram_session(monkeypatch)
+    assert main(["--json", "read", "@alice", "--limit", "5"]) == 0
+    read_payload = json.loads(capsys.readouterr().out)
+    assert read_payload["source"] == "archive"
+    assert read_payload["messages"][0]["id"] == 101
+    assert read_payload["messages"][0]["text"] == "short dm push"
+
+    assert main(["--json", "dialogs", "--limit", "10"]) == 0
+    dialogs_payload = json.loads(capsys.readouterr().out)
+    assert dialogs_payload["source"] == "archive"
+    assert dialogs_payload["dialogs"][0]["unread"] == 0

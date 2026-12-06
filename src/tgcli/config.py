@@ -1,9 +1,9 @@
-import os
 import re
 import tomllib
-from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
+from tgcli import env
 from tgcli.errors import ConfigError
 from tgcli.state_paths import restrict_file
 
@@ -12,21 +12,17 @@ RESERVED_ROLE = "primary"
 
 
 def default_config_path() -> Path:
-    return Path(
-        os.environ.get("TGCLI_CONFIG", "~/.config/tgcli/config.toml")
-    ).expanduser()
+    return Path(env.get("TGCLI_CONFIG") or "~/.config/tgcli/config.toml").expanduser()
 
 
-@dataclass(frozen=True)
-class Account:
+class Account(NamedTuple):
     alias: str
     api_id: int
     api_hash: str
     session: str
 
 
-@dataclass(frozen=True)
-class Config:
+class Config(NamedTuple):
     default_account: str | None
     accounts: dict[str, Account]
     archive_root: Path | None = None
@@ -178,7 +174,7 @@ def _reject_colliding_sessions(accounts: dict[str, Account]) -> None:
 
 
 def resolve_account(config: Config, alias: str | None) -> Account:
-    alias = alias or os.environ.get("TGCLI_ACCOUNT") or config.default_account
+    alias = alias or env.get("TGCLI_ACCOUNT") or config.default_account
     if not alias:
         raise ConfigError(
             "no account selected: pass --account, set TGCLI_ACCOUNT, "

@@ -156,19 +156,20 @@ def _silence_stdout() -> None:
     os.close(devnull)
 
 
-def _execute(args, spec: registry.Command) -> dict:
+def _execute(args, spec: registry.Command, *, config=None) -> dict:
     """Run one prepared invocation, opening only the resources it needs."""
     if spec.needs == "none":
         return spec.run(args)
-    config = load_config()
+    cfg = config if config is not None else load_config()
     if spec.needs == "config":
-        return spec.run(args, config)
-    return _execute_network(args, config)
+        return spec.run(args, cfg)
+    return _execute_network(args, cfg)
 
 
 def _execute_network(args, config) -> dict:
     """Own account resolution, audit context, and one network invocation."""
     from tgcli import dispatch
+    from tgcli.archive import fast_read
 
     account = resolve_account(config, args.account)
     args.account = account.alias
@@ -176,8 +177,9 @@ def _execute_network(args, config) -> dict:
         LOGGER.debug("resolved account=%s command=%s", account.alias, args.command)
     token = safety.set_audit_role(getattr(args, "session_role", None))
     try:
-        network = dispatch.run_network(args, account)
-        return deadline.run(network, args.timeout)
+        with fast_read.use_config(config):
+            network = dispatch.run_network(args, account)
+            return deadline.run(network, args.timeout)
     finally:
         safety.reset_audit_role(token)
 
@@ -217,6 +219,97 @@ def _parse(
                     "flags first and such values after '--'"
                 )
         return 1
+
+
+def _error_json_line(err: TgcliError) -> str:
+    payload = {
+        "error": {
+            "code": err.code,
+            "message": mask_phones_in_text(str(err)),
+            **err.details,
+        }
+    }
+    return output._json_line(payload)
+
+
+def run_parsed_json(
+    args: argparse.Namespace,
+    spec: registry.Command,
+    parser: argparse.ArgumentParser,
+    *,
+    config=None,
+) -> dict:
+    """Direct `--json` execution for pre-parsed kept reads inside `tg-serve`."""
+    _apply_global_defaults(args)
+    pace.reset(getattr(args, "max_runtime", None))
+    started = time.monotonic()
+    exit_code = 1
+    error_code = None
+    error_site = error_type = None
+    retry_after = None
+    result_data: dict | None = None
+    envelope: TgcliError | None = None
+    stdout_text = ""
+    err_buf = io.StringIO()
+    with output.redirect_stderr(err_buf):
+        try:
+            with deadline.armed(args.timeout):
+                preflight.prepare(parser, args, spec)
+                data = _execute(args, spec, config=config)
+            result_data = data
+            stdout_text = output._json_line(data)
+            exit_code = 0
+        except SystemExit:
+            error_code = "USAGE"
+            exit_code = 1
+            envelope = UsageError("invalid arguments")
+        except PartialFailure as err:
+            error_code = err.code
+            exit_code = err.exit_code
+            retry_after = err.cause.details.get("retry_after")
+            stdout_text = output._json_line(err.data)
+        except deadline.AlarmFired:
+            envelope = CommandTimeoutError("invocation deadline exceeded")
+            error_code = envelope.code
+            exit_code = envelope.exit_code
+        except TgcliError as err:
+            error_code = err.code
+            error_site = _error_site(err)
+            exit_code = err.exit_code
+            retry_after = err.details.get("retry_after")
+            envelope = err
+        except Exception as err:
+            error_code = "RUNTIME"
+            error_site, error_type = _error_site(err), type(err).__name__
+            exit_code = 1
+            envelope = TgcliError(str(err) or type(err).__name__)
+        except BaseException as err:
+            interrupted = isinstance(err, KeyboardInterrupt)
+            error_code = "INTERRUPTED" if interrupted else "UNHANDLED"
+            exit_code = 130 if interrupted else 1
+            raise
+        finally:
+            duration_ms = int((time.monotonic() - started) * 1000)
+            if envelope is not None:
+                line = _error_json_line(envelope)
+                stdout_text = line
+                err_buf.write(line)
+            stop_reason = None
+            if isinstance(result_data, dict):
+                stop_reason = result_data.get("stop_reason")
+            invocations.log_invocation(
+                command=command_path(parser, args),
+                account=args.account,
+                role=getattr(args, "session_role", None),
+                exit_code=exit_code,
+                error=error_code,
+                error_site=error_site,
+                error_type=error_type,
+                duration_ms=duration_ms,
+                retry_after=retry_after,
+                stop_reason=stop_reason,
+            )
+    return {"exit_code": exit_code, "stdout": stdout_text, "stderr": err_buf.getvalue()}
 
 
 def main(

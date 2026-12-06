@@ -128,3 +128,18 @@ def touch_dialog(
             "WHERE peer_id = ?",
             (last_message_at, last_message_at, delta, now, peer_id),
         )
+
+
+def mark_read(
+    conn: sqlite3.Connection,
+    peer_id: int,
+    *,
+    still_unread_count: int,
+) -> None:
+    """Update cached unread count on an inbox read-receipt push (inside caller tx)."""
+    now = datetime.now(UTC).isoformat()
+    with contextlib.suppress(sqlite3.OperationalError):
+        conn.execute(
+            "UPDATE dialogs_cache SET unread = ?, updated_at = ? WHERE peer_id = ?",
+            (max(int(still_unread_count), 0), now, peer_id),
+        )
