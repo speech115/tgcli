@@ -9,10 +9,11 @@ description: Stateless Telegram CLI for reading dialogs, searching, message corr
 (`dialogs`, `read`, `search`, `message`, `info`, `resolve`, `media manifest`)
 share a connection that stays open for five idle minutes (or indefinitely under
 `tg-serve --daemon`), executing concurrently; nothing to set up. When a local
-archive is fresh (< 120 s old), `dialogs` (without `--unread-only`), `read`,
-and single-chat `search` answer directly from SQLite (`"source": "archive"`)
-with zero Telegram RPCs; pass `--live` to force Telegram. Every flag of a
-command is in `tg COMMAND --help`; this page is what the help does not say.
+archive is fresh (< 120 s old, or < 1020 s while a live push listener holds the
+session), `dialogs` (without `--unread-only`), `read`, and single-chat `search`
+answer directly from SQLite (`"source": "archive"`) with zero Telegram RPCs;
+pass `--live` to force Telegram. Every flag of a command is in
+`tg COMMAND --help`; this page is what the help does not say.
 
 ## Rules
 
@@ -40,6 +41,9 @@ command is in `tg COMMAND --help`; this page is what the help does not say.
   checkout's `.venv/bin/python`.
 - `--readonly`, `TGCLI_READONLY=1` and `TGCLI_NO_SEND=1` block every write
   with exit 2 before any request.
+- Telegram service notifications (`777000`, login codes) and any chat listed in
+  `[safety].deny_chats` in `config.toml` are always blocked with exit 2 and
+  redacted from `dialogs`, archive reads, and the event stream.
 - Account: `--account` > `TGCLI_ACCOUNT` > the config default.
 - Chats are `@username`, a `t.me/` link, or a numeric id.
 - For `read`, `search`, `message` and `info`, use the exact negative
@@ -70,6 +74,7 @@ command is in `tg COMMAND --help`; this page is what the help does not say.
 | Clone a chat | `tg --json clone init SOURCE [--no-comments] [--replace]`; copy with `tg --max-runtime 3600 --json clone sync SOURCE` or `--all`; `clone status` |
 | Accounts | `setup [ALIAS]` (browser login for a person) · `accounts list` · `accounts show ALIAS` · `accounts login` · `accounts remove ALIAS [--role job] --confirm` |
 | Overview / Health | `tg --json status` (fast offline overview of all accounts, daemons, archives, clones) · `tg --json doctor [--connect]` |
+| Real-time events | `tg events tail [--since-seq N]` · `tg events webhook --url URL --token-env VAR [--secret-env VAR]` · `tg events dlq` · `tg events channel` (Claude Code Channels stdio MCP) |
 
 `more: true` on `dialogs` and `search` means more rows match than `--limit`.
 To page back, pass each response's `page.oldest_id` as `--before-id` until it

@@ -42,6 +42,7 @@ from telethon import events, utils as telethon_utils
 from telethon.tl import types
 
 from tgcli import (
+    atomic,
     cli,
     env as env_mod,
     events as events_mod,
@@ -307,6 +308,31 @@ RELEASE_POLL_SECONDS = 1.0
 _DECLINED = {"declined": True}
 
 
+def _shim_meta_text(config: Config) -> str:
+    lines = [
+        f"fingerprint={keep_mod.fingerprint()}",
+        f"py_root={Path(keep_mod.__file__).parent}",
+        f"python={sys.executable}",
+    ]
+    with contextlib.suppress(TgcliError):
+        default = resolve_account(config, None)
+        lines.append(f"default={keep_mod.key(default.session, None)}")
+    for alias, account in sorted(config.accounts.items()):
+        lines.append(f"alias:{alias.casefold()}={keep_mod.key(account.session, None)}")
+    return "\n".join(lines) + "\n"
+
+
+def _write_shim_meta(config: Config, last_text: str | None = None) -> str:
+    """Publish socket-routing metadata atomically for the native C shim."""
+    text = _shim_meta_text(config)
+    if text == last_text:
+        return text
+    ensure_state_dir("keep")
+    with contextlib.suppress(OSError):
+        atomic.replace_text(keep_mod.shim_meta_path(), text, mode=0o600)
+    return text
+
+
 @contextlib.contextmanager
 def _listen_marker(name: str, active: bool) -> Generator[None]:
     """Hold an exclusive flock on `<name>.listen` while a push listener is live."""
@@ -339,7 +365,8 @@ def keep(
     With a ``listener`` the client also takes Telegram's pushed updates, and
     the loop runs `archive sync` when they carry messages (ADR-0134).
     """
-    account = resolve_account(load_config(), alias)
+    config = load_config()
+    account = resolve_account(config, alias)
     name = keep_mod.key(account.session, role)
     ensure_state_dir("keep")
     with keep_mod.lock_path(name).open("w") as owner:
@@ -370,6 +397,7 @@ def keep(
                 server.bind(str(path))
                 os.chmod(path, 0o600)
                 server.listen(16)
+                _write_shim_meta(config)
                 _keep_loop(
                     server,
                     parser,
@@ -892,6 +920,7 @@ def daemon(
         loop_thread.start()
         workers: dict[str, threading.Thread] = {}
         bus = events_mod.EventBus()
+        last_shim_meta: str | None = None
         try:
             with loop.running_on(event_loop), output.thread_local_streams():
                 loop.run(bus.start_unix())
@@ -903,6 +932,7 @@ def daemon(
                             output.note(f"daemon: config error: {exc}")
                             stop.wait(DAEMON_SCAN_SECONDS)
                             continue
+                        last_shim_meta = _write_shim_meta(config, last_shim_meta)
                         for account in config.accounts.values():
                             existing = workers.get(account.alias)
                             if existing is not None and existing.is_alive():
