@@ -149,7 +149,11 @@ async def up_to_date(
 ) -> bool:
     """Whether neither the source nor its discussion group is past its cursor.
     ``known`` holds newest ids already read in a batch (``newest_ids``)."""
-    if not _runnable(clone_state) or roster.due(clone_state):
+    if (
+        not _runnable(clone_state)
+        or roster.due(clone_state)
+        or clone_state.source_pts is not None
+    ):
         return False
     newest = await _newest_id(tg, peer, known)
     if newest is None or newest > clone_state.cursor:

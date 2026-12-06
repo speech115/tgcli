@@ -251,9 +251,21 @@ async def clone_init(tg, args, account) -> dict:
 async def clone_sync(tg, args, account) -> dict:
     from tgcli.clone import sync as sync_clone
 
+    mirror_deletes = bool(getattr(args, "mirror_deletes", False))
     if args.all:
-        return await sync_clone.sync_all(tg, account.alias, limit=args.limit)
-    return await sync_clone.sync_text(tg, args.source, account.alias, limit=args.limit)
+        return await sync_clone.sync_all(
+            tg,
+            account.alias,
+            limit=args.limit,
+            mirror_deletes=mirror_deletes,
+        )
+    return await sync_clone.sync_text(
+        tg,
+        args.source,
+        account.alias,
+        limit=args.limit,
+        mirror_deletes=mirror_deletes,
+    )
 
 
 async def media_download(tg, args, account) -> dict:

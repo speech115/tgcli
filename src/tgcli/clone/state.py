@@ -166,6 +166,14 @@ class CloneState:
     pinned_dest_id: int | None = None
     pin_occupied: bool = False
     send_intents: dict[str, dict] = field(default_factory=dict)
+    source_pts: int | None = None
+    discussion_pts: int | None = None
+    edit_map: dict[SourcePostId, DestPostId] = field(default_factory=dict)
+    discussion_edit_map: dict[SourceCommentId, DestCommentId] = field(
+        default_factory=dict
+    )
+    edit_dates: dict[SourcePostId, int] = field(default_factory=dict)
+    discussion_edit_dates: dict[SourceCommentId, int] = field(default_factory=dict)
     _pending: list[Pending] = field(
         default_factory=list, init=False, repr=False, compare=False
     )
@@ -226,6 +234,38 @@ class CloneState:
         self._pending.append(
             (MapTable.DISCUSSION_CAPTION_REST_MAP, source_id, destination_id)
         )
+
+    def record_edit(
+        self,
+        source_id: SourcePostId,
+        destination_id: DestPostId,
+        edit_ts: int,
+    ) -> None:
+        self.edit_map[source_id] = destination_id
+        self.edit_dates[source_id] = edit_ts
+        self._pending.append((MapTable.EDIT_MAP, source_id, destination_id))
+        self._pending.append((MapTable.EDIT_DATES, source_id, edit_ts))
+
+    def record_edit_date(self, source_id: SourcePostId, edit_ts: int) -> None:
+        self.edit_dates[source_id] = edit_ts
+        self._pending.append((MapTable.EDIT_DATES, source_id, edit_ts))
+
+    def record_discussion_edit(
+        self,
+        source_id: SourceCommentId,
+        destination_id: DestCommentId,
+        edit_ts: int,
+    ) -> None:
+        self.discussion_edit_map[source_id] = destination_id
+        self.discussion_edit_dates[source_id] = edit_ts
+        self._pending.append((MapTable.DISCUSSION_EDIT_MAP, source_id, destination_id))
+        self._pending.append((MapTable.DISCUSSION_EDIT_DATES, source_id, edit_ts))
+
+    def record_discussion_edit_date(
+        self, source_id: SourceCommentId, edit_ts: int
+    ) -> None:
+        self.discussion_edit_dates[source_id] = edit_ts
+        self._pending.append((MapTable.DISCUSSION_EDIT_DATES, source_id, edit_ts))
 
     def anchor_dest_for(
         self, source_anchor_id: SourceCommentId
@@ -289,6 +329,7 @@ class CloneState:
                 *self.id_map.values(),
                 *self.topic_map.values(),
                 *self.caption_rest_map.values(),
+                *self.edit_map.values(),
             ],
             default=None,
         )
@@ -298,6 +339,7 @@ class CloneState:
             [
                 *self.discussion_id_map.values(),
                 *self.discussion_caption_rest_map.values(),
+                *self.discussion_edit_map.values(),
             ],
             default=None,
         )
@@ -354,6 +396,8 @@ def _check(state: CloneState) -> None:
             state.anchor_map,
             state.caption_rest_map,
             state.discussion_caption_rest_map,
+            state.edit_map,
+            state.discussion_edit_map,
         )
     ):
         raise ValueError("invalid id map")
@@ -375,11 +419,11 @@ def _check(state: CloneState) -> None:
         if (
             leg not in ("posts", "discussion")
             or set(intent) != allowed_keys
-            or intent["kind"] not in ("batch", "rest")
+            or intent["kind"] not in ("batch", "rest", "edit")
             or not isinstance(sources, list)
             or not sources
             or not all(type(item) is int and item > 0 for item in sources)
-            or (intent["kind"] == "rest" and len(sources) != 1)
+            or (intent["kind"] in ("rest", "edit") and len(sources) != 1)
             or (
                 random_ids is not None
                 and (
@@ -419,6 +463,15 @@ def _from_rows(
         discussion_caption_rest_map=cast(
             "dict[SourceCommentId, DestCommentId]",
             maps[MapTable.DISCUSSION_CAPTION_REST_MAP],
+        ),
+        edit_map=cast("dict[SourcePostId, DestPostId]", maps[MapTable.EDIT_MAP]),
+        discussion_edit_map=cast(
+            "dict[SourceCommentId, DestCommentId]",
+            maps[MapTable.DISCUSSION_EDIT_MAP],
+        ),
+        edit_dates=cast("dict[SourcePostId, int]", maps[MapTable.EDIT_DATES]),
+        discussion_edit_dates=cast(
+            "dict[SourceCommentId, int]", maps[MapTable.DISCUSSION_EDIT_DATES]
         ),
     )
     _check(loaded)

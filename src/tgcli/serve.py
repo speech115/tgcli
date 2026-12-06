@@ -510,7 +510,7 @@ LISTEN_RETRY_SECONDS = 5.0
 LISTEN_LEND_SECONDS = keep_mod.RELEASE_GRACE_SECONDS
 LISTEN_POLL_SECONDS = 0.1
 LISTEN_SYNC_RUNTIME = "20"
-CLONE_QUIET_SECONDS = 3.0
+CLONE_QUIET_SECONDS = 0.5
 CLONE_PERIOD_SECONDS = 300.0
 CLONE_SYNC_RUNTIME = "120"
 DAEMON_SCAN_SECONDS = 30.0
@@ -557,18 +557,26 @@ def _account_user_id_from_archive(alias: str) -> int | None:
         return None
 
 
-def _cloned_peers_for(user_id: int | None) -> frozenset[int]:
+def _cloned_peers_for(user_id: int | None) -> dict[int, str]:
+    """Map watched source and discussion peers to their clone source ref."""
     if user_id is None:
-        return frozenset()
+        return {}
     from tgcli.clone import lookup as clone_lookup
 
-    peers: set[int] = set()
+    peers: dict[int, str] = {}
     for meta in clone_lookup.loaded_meta():
-        if meta.get("account_user_id") == user_id:
-            source_kind = str(meta["source_kind"])
-            source_peer_id = int(meta["source_peer_id"])
-            peers.add(clone_lookup._marked_peer_id(source_kind, source_peer_id))
-    return frozenset(peers)
+        if meta.get("account_user_id") != user_id:
+            continue
+        source_kind = str(meta["source_kind"])
+        source_peer_id = int(meta["source_peer_id"])
+        marked = clone_lookup._marked_peer_id(source_kind, source_peer_id)
+        source_ref = str(marked)
+        peers[marked] = source_ref
+        disc_peer = meta.get("discussion_source_peer_id")
+        if meta.get("comments") == "enabled" and disc_peer is not None:
+            disc_marked = telethon_utils.get_peer_id(types.PeerChannel(int(disc_peer)))
+            peers[int(disc_marked)] = source_ref
+    return peers
 
 
 def _update_peer_id(update: object) -> int | None:
@@ -633,7 +641,7 @@ class Listener:
         self.auto_transcribe = auto_transcribe
         self.event_bus = event_bus
         self.channels: frozenset[int] = frozenset()
-        self.cloned_peers: frozenset[int] = frozenset()
+        self.cloned_peers: dict[int, str] = {}
         self.user_id: int | None = None
         self.parser: argparse.ArgumentParser | None = None
         self.first: float | None = None
@@ -641,9 +649,12 @@ class Listener:
         self.synced: float | None = None
         self.synced_wall = 0.0
         self.clone_dirty = False
+        self.clone_dirty_sources: set[str] = set()
+        self.clone_pending_edits: dict[str, list[Any]] = {}
         self.clone_last: float | None = None
         self.clone_synced: float | None = None
         self.clone_synced_wall = 0.0
+        self._tg: Any = None
         self._transcribe_thread: threading.Thread | None = None
         self._syncing = False
         self.guard = threading.Lock()
@@ -658,6 +669,7 @@ class Listener:
         return self._push_lock
 
     def attach(self, tg: Any, parser: argparse.ArgumentParser) -> None:
+        self._tg = tg
         self.parser = parser
         self.channels = _archived_channels(self.alias)
         if self.clone_sync:
@@ -690,9 +702,15 @@ class Listener:
         if self.clone_sync and self.cloned_peers:
             peer_id = _update_peer_id(update)
             if peer_id is not None and peer_id in self.cloned_peers:
+                source_ref = self.cloned_peers[peer_id]
                 with self.guard:
                     self.clone_dirty = True
+                    self.clone_dirty_sources.add(source_ref)
                     self.clone_last = now
+                    if isinstance(update, types.UpdateEditChannelMessage):
+                        self.clone_pending_edits.setdefault(source_ref, []).append(
+                            update.message
+                        )
         if self.event_bus is not None:
             normalized = events_mod.normalize_update(self.alias, update)
             if normalized is not None:
@@ -778,17 +796,57 @@ class Listener:
                 self._maybe_transcribe(result["stdout"])
             self.channels = _archived_channels(self.alias)
         if self.clone_due(time.monotonic()):
+            periodic = (
+                self.clone_synced is None
+                or time.monotonic() - self.clone_synced >= CLONE_PERIOD_SECONDS
+                or time.time() - self.clone_synced_wall >= CLONE_PERIOD_SECONDS
+            )
             with self.guard:
+                dirty_sources = sorted(self.clone_dirty_sources)
+                pending_edits = dict(self.clone_pending_edits)
                 self.clone_dirty = False
+                self.clone_dirty_sources.clear()
+                self.clone_pending_edits.clear()
                 self.clone_last = None
-            self.clone_synced, self.clone_synced_wall = time.monotonic(), time.time()
             argv = [*self.prefix, "--json", "--max-runtime", CLONE_SYNC_RUNTIME]
-            result = invoke([*argv, "clone", "sync", "--all"], self.parser)
-            if result["exit_code"] != 0:
-                output.note(
-                    f"listen: clone sync exit {result['exit_code']}: "
-                    f"{result['stdout'].strip()[-300:]}"
+            if periodic or not dirty_sources:
+                self.clone_synced, self.clone_synced_wall = (
+                    time.monotonic(),
+                    time.time(),
                 )
+                result = invoke([*argv, "clone", "sync", "--all"], self.parser)
+                if result["exit_code"] != 0:
+                    output.note(
+                        f"listen: clone sync exit {result['exit_code']}: "
+                        f"{result['stdout'].strip()[-300:]}"
+                    )
+            else:
+                for source_ref in dirty_sources:
+                    edits = pending_edits.get(source_ref)
+                    if edits and self._tg is not None:
+                        from tgcli.clone import sync as clone_sync_mod
+
+                        try:
+                            loop.run(
+                                clone_sync_mod.sync_text(
+                                    self._tg,
+                                    source_ref,
+                                    self.alias,
+                                    pending_edits=edits,
+                                )
+                            )
+                            continue
+                        except Exception as exc:
+                            output.note(
+                                f"listen: clone live edit sync {source_ref}: {exc}"
+                            )
+                    result = invoke([*argv, "clone", "sync", source_ref], self.parser)
+                    if result["exit_code"] != 0:
+                        output.note(
+                            f"listen: clone sync {source_ref} exit "
+                            f"{result['exit_code']}: "
+                            f"{result['stdout'].strip()[-300:]}"
+                        )
             self.cloned_peers = _cloned_peers_for(self.user_id)
 
 

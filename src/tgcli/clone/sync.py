@@ -33,6 +33,7 @@ from telethon.tl import types
 from tgcli import pace, transfer
 from tgcli.clone import (
     batching,
+    cdc,
     comments,
     fidelity,
     idle,
@@ -132,6 +133,8 @@ async def sync_text(
     *,
     limit: int | None = None,
     known: dict[int, int] | None = None,
+    mirror_deletes: bool = False,
+    pending_edits: list[Any] | None = None,
 ) -> dict:
     me_id = await idle.account_id(tg)
     peer = await idle.source_peer(tg, source, me_id)
@@ -144,7 +147,7 @@ async def sync_text(
     with state.slot_lock(slot):
         try:
             preloaded: state.CloneState | None = None
-            if peer is not None:
+            if peer is not None and not pending_edits and not mirror_deletes:
                 done, preloaded = await _finish_if_idle(tg, slot, peer, known)
                 if done is not None:
                     return done
@@ -163,6 +166,8 @@ async def sync_text(
                 source_kind,
                 limit=limit,
                 preloaded=preloaded,
+                mirror_deletes=mirror_deletes,
+                pending_edits=pending_edits,
             )
         except FLOOD_ERRORS as flood:
             _remember_flood(slot, flood.seconds)
@@ -182,7 +187,13 @@ async def _finish_if_idle(
     return _idle_document(held), held
 
 
-async def sync_all(tg, account_alias: str, *, limit: int | None = None) -> dict:
+async def sync_all(
+    tg,
+    account_alias: str,
+    *,
+    limit: int | None = None,
+    mirror_deletes: bool = False,
+) -> dict:
     """`clone sync --all`: every clone of this account, one after another, in
     this one session.
 
@@ -225,7 +236,14 @@ async def sync_all(tg, account_alias: str, *, limit: int | None = None) -> dict:
         }
         try:
             entry.update(
-                await sync_text(tg, source, account_alias, limit=limit, known=known)
+                await sync_text(
+                    tg,
+                    source,
+                    account_alias,
+                    limit=limit,
+                    known=known,
+                    mirror_deletes=mirror_deletes,
+                )
             )
         except (*FLOOD_ERRORS, RateLimitError) as flood:
             seconds = int(
@@ -286,17 +304,27 @@ async def _sync_slot(
     *,
     limit,
     preloaded: state.CloneState | None = None,
+    mirror_deletes: bool = False,
+    pending_edits: list[Any] | None = None,
 ) -> dict:
     """One clone's run, in phases: check the recorded destination, copy the
-    posts and comments legs, then carry pins over, list the roster and
-    report."""
+    posts and comments legs, apply CDC mutations/edits, carry pins and profile
+    drift, list the roster and report."""
     clone_state, destination, warned_unstarted = await _open_slot(
         tg, source, me, source_entity, source_kind, preloaded=preloaded
     )
     with state.writing(clone_state.clone_id):
         async with transfer.transfer_pool(tg):
             run = _Run(
-                tg, clone_state, destination, source_entity, account_alias, me, limit
+                tg,
+                clone_state,
+                destination,
+                source_entity,
+                account_alias,
+                me,
+                limit,
+                mirror_deletes=mirror_deletes,
+                pending_edits=pending_edits,
             )
             await run.copy_legs()
             return await _finish(run, warned_unstarted)
@@ -367,7 +395,17 @@ class _Run:
     """The copy phase of one clone's run and what it counts for the report."""
 
     def __init__(
-        self, tg, clone_state, destination, source_entity, account_alias, me, limit
+        self,
+        tg,
+        clone_state,
+        destination,
+        source_entity,
+        account_alias,
+        me,
+        limit,
+        *,
+        mirror_deletes: bool = False,
+        pending_edits: list[Any] | None = None,
     ):
         self.tg = tg
         self.clone_state = clone_state
@@ -375,6 +413,8 @@ class _Run:
         self.source_entity = source_entity
         self.account_alias = account_alias
         self.limit = limit
+        self.mirror_deletes = mirror_deletes
+        self.pending_edits = list(pending_edits or ())
         self.forum = clone_state.destination_kind == "forum"
         self.copied = 0
         self.copied_batches = 0
@@ -382,9 +422,15 @@ class _Run:
         self.transport_counts = {"forwarded": 0, "reuploaded": 0, "snapshots": 0}
         self.counters = {
             "topics_created": 0,
+            "topics_edited": 0,
             "skipped_service": 0,
             "skipped_autoforward": 0,
+            "edits_replied": 0,
+            "polls_updated": 0,
+            "deleted_mirrored": 0,
         }
+        self.pin_changed = False
+        self.profile_changed = False
         self.reply_flattened = 0
         self.quote_flattened: list[dict] = []
         self.markup_dropped: list[dict] = []
@@ -569,6 +615,14 @@ class _Run:
                     await self._skip_service(event)
                     queued = await anext(stream, None)
                     continue
+                if any(cdc.is_video_processing(item) for item in event.messages):
+                    await self.flush_forwards()
+                    self.more = True
+                    note(
+                        f"clone: deferring source message {event.messages[0].id} "
+                        "while Telegram finishes video processing"
+                    )
+                    break
                 if self.release_waiting:
                     self.release_waiting = False
                 elif not self.comments_stalled:
@@ -632,6 +686,35 @@ class _Run:
             self._dirty_posts_cursor = False
             self._skipped_since_save = 0
             return
+        if self.forum and isinstance(
+            source_message.action, types.MessageActionTopicEdit
+        ):
+            await self.flush_forwards()
+            edited = await topics.edit_topic(
+                self.tg,
+                self.destination,
+                clone_state,
+                topics.topic_id_of(source_message),
+                account_alias=self.account_alias,
+                title=getattr(source_message.action, "title", None),
+                icon_emoji_id=getattr(source_message.action, "icon_emoji_id", None),
+                closed=getattr(source_message.action, "closed", None),
+                hidden=getattr(source_message.action, "hidden", None),
+            )
+            if edited:
+                self.counters["topics_edited"] += 1
+            self.posts_leg.cursor = event.message_id
+            state.save(clone_state)
+            self._dirty_posts_cursor = False
+            self._skipped_since_save = 0
+            return
+        if isinstance(source_message.action, types.MessageActionPinMessage):
+            self.pin_changed = True
+        if isinstance(
+            source_message.action,
+            (types.MessageActionChatEditPhoto, types.MessageActionChatDeletePhoto),
+        ):
+            self.profile_changed = True
         self.counters["skipped_service"] += 1
         if self._pending is not None and self._pending.leg.kind == "posts":
             self._pending.cursor_end = max(self._pending.cursor_end, event.message_id)
@@ -791,13 +874,64 @@ class _Run:
         self.progress.batch(batch_copied, mode)
 
 
+async def _apply_cdc_mutations(run: _Run) -> None:
+    """Apply buffered live edits and PTS channel-difference mutations."""
+    clone_state = run.clone_state
+    edits: list[Any] = list(run.pending_edits)
+    deleted_ids: list[int] = []
+    if (
+        clone_state.source_pts is not None
+        and clone_state.source_kind in ("broadcast", "megagroup", "forum")
+        and not pace.exhausted()
+    ):
+        delta = await cdc.collect_channel_difference(
+            run.tg, run.source_entity, clone_state.source_pts
+        )
+        if delta.pts is not None:
+            clone_state.source_pts = delta.pts
+        edits.extend(delta.edited)
+        deleted_ids.extend(delta.deleted_ids)
+
+    for edited_msg in edits:
+        if pace.exhausted():
+            break
+        topic_dest = None
+        if run.forum:
+            topic_dest = clone_state.topic_dest_for(topics.topic_id_of(edited_msg))
+        outcome = await cdc.apply_edit(
+            run.send,
+            run.destination,
+            run.posts_leg,
+            run.source_entity,
+            edited_msg,
+            topic_dest=topic_dest,
+        )
+        if outcome == "edit":
+            run.counters["edits_replied"] += 1
+        elif outcome == "poll":
+            run.counters["polls_updated"] += 1
+
+    if deleted_ids and not pace.exhausted():
+        run.counters["deleted_mirrored"] += await cdc.apply_deletes(
+            run.tg,
+            run.destination,
+            clone_state,
+            run.posts_leg,
+            deleted_ids,
+            run.account_alias,
+            mirror_deletes=run.mirror_deletes,
+        )
+
+
 async def _finish(run: _Run, warned_unstarted) -> dict:
-    """Pins, roster and the sync document, after the copy phase."""
+    """CDC mutations, pins, profile drift, roster and the sync document."""
     clone_state = run.clone_state
     tg = run.tg
     destination = run.destination
     more = run.more
     capped = pace.exhausted()
+    if not capped:
+        await _apply_cdc_mutations(run)
     pinned_result = None
     if not run.forum:
         if not more and not capped:
@@ -808,9 +942,20 @@ async def _finish(run: _Run, warned_unstarted) -> dict:
                 destination,
                 tg,
                 run.account_alias,
+                force_refresh=run.pin_changed,
             )
         else:
             pinned_result = pin.snapshot(clone_state)
+    profile_synced = False
+    if not more and not capped:
+        profile_synced = await cdc.sync_profile_drift(
+            tg,
+            run.source_entity,
+            destination,
+            clone_state,
+            run.account_alias,
+            force_check=run.profile_changed,
+        )
     if not warned_unstarted:
         clone_progress.comments_unstarted(clone_state)
     if pace.exhausted():
@@ -831,6 +976,7 @@ async def _finish(run: _Run, warned_unstarted) -> dict:
             "skipped_unsupported": run.skipped_unsupported,
             **run.transport_counts,
             **run.counters,
+            "profile_synced": profile_synced,
             "reply_flattened": run.reply_flattened,
             "quote_flattened": run.quote_flattened,
             "markup_dropped": run.markup_dropped,
@@ -896,8 +1042,13 @@ def _idle_document(clone_state: state.CloneState) -> dict:
             "reuploaded": 0,
             "snapshots": 0,
             "topics_created": 0,
+            "topics_edited": 0,
             "skipped_service": 0,
             "skipped_autoforward": 0,
+            "edits_replied": 0,
+            "polls_updated": 0,
+            "deleted_mirrored": 0,
+            "profile_synced": False,
             "reply_flattened": 0,
             "quote_flattened": [],
             "markup_dropped": [],

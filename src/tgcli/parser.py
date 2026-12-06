@@ -379,6 +379,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="sync every clone of this account in one run",
     )
     p_clone_sync.add_argument("--limit", type=int)
+    p_clone_sync.add_argument(
+        "--mirror-deletes",
+        action="store_true",
+        help="delete destination copies when source messages are deleted "
+        "(default keeps deleted messages as an archive)",
+    )
 
     p_events = sub.add_parser(
         "events",

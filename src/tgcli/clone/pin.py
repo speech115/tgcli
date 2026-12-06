@@ -103,14 +103,19 @@ async def sync_phase(
     destination,
     mutate,
     account_alias: str,
+    *,
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """Carry the source pin onto a broadcast destination when first mappable.
+    """Carry the source pin onto a broadcast destination when first mappable,
+    or re-sync when ``force_refresh`` signals a new pin service message.
 
     Returns the ``pinned`` JSON sub-object. Caller must gate on
     ``destination_kind == "broadcast"`` and ``more is False``.
     """
     existing = _pin_state_of(clone_state)
-    if existing.pin_occupied or existing.pinned_dest_id is not None:
+    if existing.pin_occupied or (
+        existing.pinned_dest_id is not None and not force_refresh
+    ):
         decision = decide(None, clone_state.id_map, existing)
         return {
             "source_id": None,
@@ -119,32 +124,44 @@ async def sync_phase(
         }
 
     source_pinned = await _source_pinned_msg_id(tg, source_entity)
-    decision = decide(source_pinned, clone_state.id_map, existing)
+    effective_state = (
+        PinState(pinned_dest_id=None, pin_occupied=existing.pin_occupied)
+        if force_refresh
+        else existing
+    )
+    decision = decide(source_pinned, clone_state.id_map, effective_state)
     if decision.status != "set":
         return {
             "source_id": source_pinned,
-            "destination_id": None,
-            "status": "unmapped",
+            "destination_id": clone_state.pinned_dest_id,
+            "status": "unchanged" if clone_state.pinned_dest_id else "unmapped",
         }
-
-    dest_full = await tg(functions.channels.GetFullChannelRequest(destination))
-    dest_pinned = getattr(dest_full.full_chat, "pinned_msg_id", None)
-    if dest_pinned == decision.destination_id:
-        clone_state.pinned_dest_id = decision.destination_id
-        clone_state_mod.save(clone_state)
+    if force_refresh and decision.destination_id == clone_state.pinned_dest_id:
         return {
             "source_id": source_pinned,
             "destination_id": decision.destination_id,
             "status": "unchanged",
         }
-    if dest_pinned is not None:
-        clone_state.pin_occupied = True
-        clone_state_mod.save(clone_state)
-        return {
-            "source_id": source_pinned,
-            "destination_id": None,
-            "status": "occupied",
-        }
+
+    if not force_refresh:
+        dest_full = await tg(functions.channels.GetFullChannelRequest(destination))
+        dest_pinned = getattr(dest_full.full_chat, "pinned_msg_id", None)
+        if dest_pinned == decision.destination_id:
+            clone_state.pinned_dest_id = decision.destination_id
+            clone_state_mod.save(clone_state)
+            return {
+                "source_id": source_pinned,
+                "destination_id": decision.destination_id,
+                "status": "unchanged",
+            }
+        if dest_pinned is not None:
+            clone_state.pin_occupied = True
+            clone_state_mod.save(clone_state)
+            return {
+                "source_id": source_pinned,
+                "destination_id": None,
+                "status": "occupied",
+            }
 
     safety.append_audit(
         "clone-sync-pin",
