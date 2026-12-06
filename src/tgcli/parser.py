@@ -209,6 +209,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_read.add_argument("--since", help="ISO date/datetime lower bound")
     p_read.add_argument("--until", help="ISO date/datetime upper bound")
     p_read.add_argument("--topic", type=int, help="forum topic id")
+    p_read.add_argument(
+        "--live",
+        action="store_true",
+        help="bypass fresh local archive and fetch directly from Telegram",
+    )
 
     p_search = sub.add_parser(
         "search", help="Search messages in a dialog", parents=[global_flags]
@@ -219,6 +224,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--limit", type=int, default=20)
     p_search.add_argument("--from", dest="from_user")
     p_search.add_argument("--since", help="ISO date/datetime lower bound")
+    p_search.add_argument(
+        "--live",
+        action="store_true",
+        help="bypass fresh local archive and search directly in Telegram",
+    )
 
     p_message = sub.add_parser(
         "message", help="Read one message by id", parents=[global_flags]
