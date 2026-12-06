@@ -299,7 +299,7 @@ class CloneSyncClient:
         return SimpleNamespace(updates=updates)
 
 
-PHOTO_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+PHOTO_EXTENSIONS = (".jpg", ".jpeg", ".png")
 
 
 def refuse_unnamed_photo(media) -> None:

@@ -7,6 +7,8 @@ the clone engine, instead of in the command layer.
 
 from __future__ import annotations
 
+import re
+
 from telethon.tl import types
 
 from tgcli import chatref
@@ -14,6 +16,14 @@ from tgcli.clone import attribution, discussion, lookup
 from tgcli.errors import NotFoundError, PolicyError
 
 DESTINATION_UNAVAILABLE = discussion.PEER_UNAVAILABLE
+_PRIVATE_CHANNEL_LINK = re.compile(r"^(?:https?://)?t\.me/c/(\d+)(?:/\d+)?/?$")
+
+
+def _normalize_source_ref(source: str) -> str:
+    match = _PRIVATE_CHANNEL_LINK.match(source.strip())
+    if match:
+        return str(-1_000_000_000_000 - int(match.group(1)))
+    return source
 
 
 async def resolve_destination(tg, destination_peer_id: int):
@@ -37,13 +47,14 @@ def record_destination_name(clone_state, destination) -> None:
 async def resolve_source(tg, source: str, *, account_user_id: int | None = None):
     """Resolve SOURCE to an entity. Pass ``account_user_id`` where a clone must
     already exist, so a title can be answered from state instead of Telegram."""
+    normalized = _normalize_source_ref(source)
     ref = (
-        lookup.recorded_source_ref(account_user_id, source)
-        if account_user_id is not None and not source.lstrip("-").isdigit()
+        lookup.recorded_source_ref(account_user_id, normalized)
+        if account_user_id is not None and not normalized.lstrip("-").isdigit()
         else None
     )
     try:
-        entity = await chatref.resolve(tg, ref or source)
+        entity = await chatref.resolve(tg, ref or normalized)
     except DESTINATION_UNAVAILABLE:
         raise NotFoundError(f"clone source not found: {source!r}") from None
     kind = attribution.source_kind(entity)

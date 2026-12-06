@@ -8,6 +8,7 @@ so the sync path reads as decisions rather than transfer mechanics.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ from tgcli.tg_errors import NOT_REFUSALS
 from tgcli.transfer import (
     CHUNK_SIZE,
     CLONE_TRANSFER_PARALLEL,
+    _photo_with_largest_size_last,
     download_resumable_windowed,
     keep_proven_bytes,
     media_byte_size,
@@ -94,7 +96,7 @@ def _plain_video(attributes) -> bool:
     )
 
 
-PHOTO_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+PHOTO_EXTENSIONS = (".jpg", ".jpeg", ".png")
 
 
 def upload_name(message, path) -> str:
@@ -377,7 +379,13 @@ async def download_for_reupload(
         download_checkpoint(part).unlink(missing_ok=True)
         marker.touch()
         return target
-    downloaded = await tg.download_media(message, file=target)
+    download_target = message
+    if isinstance(getattr(message, "media", None), types.MessageMediaPhoto):
+        reordered = _photo_with_largest_size_last(message.media)
+        if reordered is not message.media:
+            download_target = copy.copy(message)
+            download_target.media = reordered
+    downloaded = await tg.download_media(download_target, file=target)
     if downloaded is None:
         raise PolicyError(f"clone media download failed at source message {message.id}")
     path = Path(downloaded)
