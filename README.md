@@ -1,10 +1,12 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" width="96" height="96" alt="tgcli logo">
+<img src="docs/assets/logo.svg" width="96" height="96" alt="Telex logo">
 
-# tgcli
+# Telex
 
 **Your AI agent reads and answers your Telegram.<br>Nothing is sent until you say yes.**
+
+*Formerly `tgcli` · CLI commands: `tg` / `telex`*
 
 Works with Claude Code, Codex, Gemini CLI and Antigravity on macOS and Linux.
 
