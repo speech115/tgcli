@@ -6,10 +6,13 @@ description: Stateless Telegram CLI for reading dialogs, searching, safe message
 # tgcli
 
 `tg` opens the account session, does one operation, and exits. Short reads
-(`dialogs`, `read`, `search`, `message`, `info`, `resolve`) share a connection
-that stays open for five idle minutes, so reads in a row are fast; nothing to
-set up. Every flag of a command is in `tg COMMAND --help`; this page is what
-the help does not say.
+(`dialogs`, `read`, `search`, `message`, `info`, `resolve`, `media manifest`)
+share a connection that stays open for five idle minutes (or indefinitely under
+`tg-serve --daemon`), executing concurrently; nothing to set up. When a local
+archive is fresh (< 120 s old), `read` and single-chat `search` answer directly
+from SQLite (`"source": "archive"`) with zero Telegram RPCs; pass `--live` to
+force Telegram. Every flag of a command is in `tg COMMAND --help`; this page is
+what the help does not say.
 
 ## Rules
 
@@ -52,9 +55,9 @@ the help does not say.
 | Task | Command |
 |---|---|
 | Dialogs | `tg --json dialogs [--unread-only] [--kind channel] --limit 50` |
-| Read | `tg --json read CHAT --limit 20 [--before-id ID] [--after-id ID] [--since ISO] [--until ISO] [--topic ID]` |
+| Read | `tg --json read CHAT --limit 20 [--before-id ID] [--after-id ID] [--since ISO] [--until ISO] [--topic ID] [--live]` |
 | One message | `tg --json message CHAT ID [--context 3]` |
-| Search one chat | `tg --json search CHAT "query" [--from @user] [--since ISO]` |
+| Search one chat | `tg --json search CHAT "query" [--from @user] [--since ISO] [--live]` |
 | Search everywhere | `tg --json search --all "query"` |
 | Chat details | `tg --json info CHAT [--full]` |
 | Resolve a peer | `tg --json resolve @user` or `+PHONE` |
@@ -64,10 +67,10 @@ the help does not say.
 | Edit / delete | `tg --json edit CHAT ID "TEXT" --preview` · `tg --json delete CHAT ID --preview`, then `--commit PREVIEW_ID` |
 | Forward (a file, any message) | `tg --json forward FROM_CHAT ID TO_CHAT --preview [--copy] [--silent]`, then `tg --json forward --commit PREVIEW_ID`; `--copy` drops the "Forwarded from" header |
 | Offline archive | `tg --json archive search QUERY [--chat CHAT] [--from SENDER] [--since ISO]` · `archive read CHAT [--around-id ID]` · `archive status` |
-| Archive upkeep | `archive init` · `archive add/remove/list CHAT` · `archive backfill CHAT… \| --private` · `archive sync` · `archive transcribe` |
+| Archive upkeep | `archive init` · `archive add/remove/list CHAT` · `archive backfill CHAT… \| --private [--takeout]` · `archive sync` · `archive transcribe` |
 | Clone a chat | `tg --json clone init SOURCE [--no-comments]`, then `clone init SOURCE --commit PREVIEW_ID`; copy with `tg --max-runtime 3600 --json clone sync SOURCE` or `--all`; `clone status` |
 | Accounts | `setup [ALIAS]` (browser login for a person) · `accounts list` · `accounts show ALIAS` · `accounts login` · `accounts remove ALIAS [--role job] --confirm` |
-| Health | `tg --json doctor [--connect]` |
+| Overview / Health | `tg --json status` (fast offline overview of all accounts, daemons, archives, clones) · `tg --json doctor [--connect]` |
 | Anything else | `tg run SCRIPT` (below) |
 
 `more: true` on `dialogs` and `search` means more rows match than `--limit`.
