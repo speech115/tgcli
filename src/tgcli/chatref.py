@@ -12,6 +12,7 @@ from typing import Any
 from telethon import utils
 from telethon.tl import types
 
+from tgcli import safety
 from tgcli.client import cached_peers, has_username
 from tgcli.errors import PolicyError
 from tgcli.tg_errors import unless_refused
@@ -62,9 +63,12 @@ async def resolve(tg, chat):
     Positive bare ids keep the CLI's existing, type-ambiguous resolution.
     """
     ref = parse(chat) if isinstance(chat, str) else chat
+    if isinstance(ref, int):
+        safety.enforce_peer_allowed(ref)
     entity = await tg.get_entity(ref)
+    actual = marked_peer_id(entity)
+    safety.enforce_peer_allowed(actual)
     if isinstance(ref, int) and ref < 0:
-        actual = marked_peer_id(entity)
         if actual is not None and actual != ref:
             raise ValueError("resolved peer does not match the marked dialog id")
     return entity
@@ -81,6 +85,8 @@ async def resolve_with[T](
     to `resolve`, so the chat that is read stays the one `resolve` finds.
     """
     ref = parse(chat) if isinstance(chat, str) else chat
+    if isinstance(ref, int):
+        safety.enforce_peer_allowed(ref)
     for peer, fits in await _cached_peers(tg, ref):
         answer, _ = await unless_refused(fetch(peer))
         if answer is None:
@@ -92,6 +98,7 @@ async def resolve_with[T](
                 return entity, result
             return entity, (await fetch(entity))[0]
         if await _same_peer(tg, seen, peer) and fits(seen):
+            safety.enforce_peer_allowed(marked_peer_id(seen))
             return seen, result
     entity = await resolve(tg, ref)
     return entity, (await fetch(entity))[0]
@@ -130,9 +137,12 @@ async def resolve_input(
 ) -> Any:
     """Resolve an input peer, checking negative marked ids and expected peer id."""
     ref = parse(chat) if isinstance(chat, str) else chat
+    if isinstance(ref, int):
+        safety.enforce_peer_allowed(ref)
     peer = await tg.get_input_entity(ref)
     if isinstance(peer, types.TLObject):
         actual = await _input_peer_id(tg, peer)
+        safety.enforce_peer_allowed(actual)
         if isinstance(ref, int) and ref < 0 and actual != ref:
             raise ValueError("resolved peer does not match the marked dialog id")
         if expected_peer_id is not None and actual != expected_peer_id:
