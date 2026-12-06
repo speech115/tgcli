@@ -1247,3 +1247,252 @@ def test_sync_catch_up_of_a_channel_without_history_keeps_its_newest_page(
         assert store_mod.get_sync_state(conn, peer)["newest_id"] == 200
     finally:
         conn.close()
+
+
+def test_sync_channel_difference_captures_edits_and_deletes_and_advances_channel_pts(
+    config_env, monkeypatch, capsys
+):
+    from telethon.tl.functions.updates import GetChannelDifferenceRequest
+    from telethon.tl.types import UpdateEditChannelMessage
+    from telethon.tl.types.updates import ChannelDifference
+
+    channel = Channel(
+        id=1234,
+        title="News",
+        photo=None,
+        date=datetime(2026, 1, 1, tzinfo=UTC),
+        access_hash=99,
+        megagroup=False,
+        username="news",
+    )
+    peer = utils.get_peer_id(channel)
+
+    class ChannelDiffClient(FakeClient):
+        async def get_input_entity(self, key):
+            return key
+
+        async def __call__(self, request):
+            self.call_requests.append(request)
+            if isinstance(request, GetDifferenceRequest):
+                return Difference(
+                    new_messages=[],
+                    new_encrypted_messages=[],
+                    other_updates=[UpdateChannelTooLong(channel_id=1234, pts=None)],
+                    chats=[channel],
+                    users=[],
+                    state=_state(pts=6, qts=1, seq=2),
+                )
+            if isinstance(request, GetChannelDifferenceRequest):
+                assert request.pts == 40
+                return ChannelDifference(
+                    pts=44,
+                    new_messages=[
+                        Message(
+                            id=11,
+                            peer_id=PeerChannel(1234),
+                            message="brand new",
+                            date=datetime(2026, 1, 4, tzinfo=UTC),
+                        )
+                    ],
+                    other_updates=[
+                        UpdateEditChannelMessage(
+                            message=Message(
+                                id=2,
+                                peer_id=PeerChannel(1234),
+                                message="edited text",
+                                date=datetime(2026, 1, 2, tzinfo=UTC),
+                                edit_date=datetime(2026, 1, 4, tzinfo=UTC),
+                            ),
+                            pts=42,
+                            pts_count=1,
+                        ),
+                        UpdateDeleteChannelMessages(
+                            channel_id=1234, messages=[3], pts=44, pts_count=1
+                        ),
+                    ],
+                    chats=[channel],
+                    users=[],
+                    final=True,
+                )
+            raise AssertionError(request)
+
+    client = ChannelDiffClient(
+        me=archive_me(),
+        entities={peer: channel, 1234: channel, "@news": channel, "news": channel},
+    )
+    make_session_fake(monkeypatch, client)
+    assert main(["archive", "init", "--json"]) == 0
+    capsys.readouterr()
+    path = archive_cmd.db_path("main")
+    conn = store_mod.connect(path)
+    try:
+        store_mod.add_scope(
+            conn,
+            peer_id=peer,
+            kind="channel",
+            title="News",
+            username="news",
+            chat_ref="@news",
+        )
+        for mid, txt in ((2, "original"), (3, "to delete")):
+            store_mod.upsert_message(
+                conn,
+                peer,
+                {
+                    "id": mid,
+                    "date": "2026-01-02T00:00:00+00:00",
+                    "text": txt,
+                    "from": {"id": 1},
+                },
+            )
+        store_mod.upsert_sync_state(
+            conn,
+            peer,
+            oldest_id=2,
+            newest_id=3,
+            more=False,
+            kind="channel",
+            title="News",
+            username="news",
+            chat_ref="@news",
+            channel_pts=40,
+        )
+        cursor = ChangesCursor(pts=5, qts=1, date=1_735_689_600, seq=1)
+        store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert main(["archive", "sync", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert client.iter_messages_calls == []
+    assert data["catchups"][0]["via"] == "channel_difference"
+    assert data["catchups"][0]["edits"] >= 1
+    assert data["catchups"][0]["tombstones"] == 1
+
+    conn = store_mod.connect(path)
+    try:
+        assert (
+            conn.execute(
+                "SELECT text FROM messages WHERE peer_id = ? AND message_id = 11",
+                (peer,),
+            ).fetchone()["text"]
+            == "brand new"
+        )
+        assert (
+            conn.execute(
+                "SELECT text FROM messages WHERE peer_id = ? AND message_id = 2",
+                (peer,),
+            ).fetchone()["text"]
+            == "edited text"
+        )
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM tombstones WHERE peer_id = ? AND message_id = 3",
+                (peer,),
+            ).fetchone()[0]
+            == 1
+        )
+        assert store_mod.get_sync_state(conn, peer)["channel_pts"] == 44
+    finally:
+        conn.close()
+
+
+def test_sync_channel_difference_too_long_falls_back_to_history_and_reanchors_pts(
+    config_env, monkeypatch, capsys
+):
+    from types import SimpleNamespace
+
+    from telethon.tl.functions.updates import GetChannelDifferenceRequest
+    from telethon.tl.types.updates import ChannelDifferenceTooLong
+
+    channel = Channel(
+        id=1234,
+        title="News",
+        photo=None,
+        date=datetime(2026, 1, 1, tzinfo=UTC),
+        access_hash=99,
+        megagroup=False,
+        username="news",
+    )
+    peer = utils.get_peer_id(channel)
+
+    class TooLongDiffClient(FakeClient):
+        async def get_input_entity(self, key):
+            return key
+
+        async def __call__(self, request):
+            self.call_requests.append(request)
+            if isinstance(request, GetDifferenceRequest):
+                return Difference(
+                    new_messages=[],
+                    new_encrypted_messages=[],
+                    other_updates=[UpdateChannelTooLong(channel_id=1234, pts=None)],
+                    chats=[channel],
+                    users=[],
+                    state=_state(pts=6, qts=1, seq=2),
+                )
+            if isinstance(request, GetChannelDifferenceRequest):
+                return ChannelDifferenceTooLong(
+                    dialog=SimpleNamespace(pts=99),
+                    messages=[],
+                    chats=[channel],
+                    users=[],
+                )
+            raise AssertionError(request)
+
+    client = TooLongDiffClient(
+        me=archive_me(),
+        entities={peer: channel, 1234: channel, "@news": channel, "news": channel},
+        messages=[
+            Message(
+                id=12,
+                peer_id=PeerChannel(1234),
+                message="history catchup",
+                date=datetime(2026, 1, 5, tzinfo=UTC),
+            )
+        ],
+        message_total=1,
+    )
+    make_session_fake(monkeypatch, client)
+    assert main(["archive", "init", "--json"]) == 0
+    capsys.readouterr()
+    path = archive_cmd.db_path("main")
+    conn = store_mod.connect(path)
+    try:
+        store_mod.add_scope(
+            conn,
+            peer_id=peer,
+            kind="channel",
+            title="News",
+            username="news",
+            chat_ref="@news",
+        )
+        store_mod.upsert_sync_state(
+            conn,
+            peer,
+            oldest_id=1,
+            newest_id=5,
+            more=False,
+            kind="channel",
+            title="News",
+            username="news",
+            chat_ref="@news",
+            channel_pts=40,
+        )
+        cursor = ChangesCursor(pts=5, qts=1, date=1_735_689_600, seq=1)
+        store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert main(["archive", "sync", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["catchups"][0]["stored"] == 1
+    assert client.iter_messages_calls
+
+    conn = store_mod.connect(path)
+    try:
+        assert store_mod.get_sync_state(conn, peer)["channel_pts"] == 99
+    finally:
+        conn.close()

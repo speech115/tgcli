@@ -121,6 +121,7 @@ def list_scoped_sync_state(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def _sync_state_row(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "peer_id": int(row["peer_id"]),
         "oldest_id": row["oldest_id"],
@@ -133,6 +134,7 @@ def _sync_state_row(row: sqlite3.Row) -> dict[str, Any]:
         "title": row["title"],
         "username": row["username"],
         "chat_ref": row["chat_ref"],
+        "channel_pts": row["channel_pts"] if "channel_pts" in keys else None,
     }
 
 
@@ -148,6 +150,7 @@ def upsert_sync_state(
     title: str | None = None,
     username: str | None = None,
     chat_ref: str | None = None,
+    channel_pts: int | None = None,
     touch_sync: bool = False,
 ) -> None:
     """Record one peer's sync progress in a single statement.
@@ -160,8 +163,8 @@ def upsert_sync_state(
     conn.execute(
         "INSERT INTO sync_state("
         "peer_id, oldest_id, newest_id, last_backfill_at, last_sync_at, "
-        "last_error, more, kind, title, username, chat_ref"
-        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "last_error, more, kind, title, username, chat_ref, channel_pts"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(peer_id) DO UPDATE SET "
         "oldest_id = MIN(COALESCE(oldest_id, excluded.oldest_id), "
         "COALESCE(excluded.oldest_id, oldest_id)), "
@@ -173,7 +176,8 @@ def upsert_sync_state(
         "kind = COALESCE(excluded.kind, kind), "
         "title = COALESCE(excluded.title, title), "
         "username = COALESCE(excluded.username, username), "
-        "chat_ref = COALESCE(excluded.chat_ref, chat_ref)",
+        "chat_ref = COALESCE(excluded.chat_ref, chat_ref), "
+        "channel_pts = COALESCE(excluded.channel_pts, channel_pts)",
         (
             peer_id,
             oldest_id,
@@ -186,6 +190,7 @@ def upsert_sync_state(
             title,
             username,
             chat_ref,
+            channel_pts,
         ),
     )
 

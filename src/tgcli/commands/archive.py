@@ -150,7 +150,10 @@ def status(alias: str, config: Config | None = None) -> dict:
             counts = store_mod.counts(conn)
             transcript_status = store_mod.transcript_status_counts(conn)
             transcript_errors = store_mod.transcript_errors(conn)
-            dialogs = store_mod.list_sync_state(conn)
+            dialogs = [
+                {key: value for key, value in row.items() if key != "channel_pts"}
+                for row in store_mod.list_sync_state(conn)
+            ]
             account_sync = store_mod.read_account_sync(conn)
             last_errors = [
                 {"peer_id": row["peer_id"], "error": row["last_error"]}

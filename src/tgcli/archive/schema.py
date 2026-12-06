@@ -101,7 +101,8 @@ CREATE TABLE IF NOT EXISTS sync_state (
     kind TEXT,
     title TEXT,
     username TEXT,
-    chat_ref TEXT
+    chat_ref TEXT,
+    channel_pts INTEGER
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     text,
@@ -133,11 +134,17 @@ def _ensure_indexes(conn: sqlite3.Connection) -> None:
         "idx_transcripts_media_queue",
         "idx_transcripts_status",
     }
-    if wanted <= existing:
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(sync_state)").fetchall()}
+    need_indexes = not (wanted <= existing)
+    need_channel_pts = "channel_pts" not in cols
+    if not need_indexes and not need_channel_pts:
         return
     with conn:
-        for statement in _INDEX_SQL:
-            conn.execute(statement)
+        if need_channel_pts:
+            conn.execute("ALTER TABLE sync_state ADD COLUMN channel_pts INTEGER")
+        if need_indexes:
+            for statement in _INDEX_SQL:
+                conn.execute(statement)
 
 
 def fold_yo(text: str) -> str:

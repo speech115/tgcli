@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from telethon import errors as telethon_errors
+from telethon.tl import functions
 
 from tgcli import pace
 from tgcli.archive import (
@@ -152,6 +153,19 @@ def apply_events(
     return applied
 
 
+async def _fetch_channel_pts(tg, entity) -> int | None:
+    try:
+        input_ch = await tg.get_input_entity(entity)
+        full = await tg(functions.channels.GetFullChannelRequest(channel=input_ch))
+    except RUN_ABORTING_ERRORS:
+        raise
+    except Exception:
+        return None
+    full_chat = getattr(full, "full_chat", None)
+    pts = getattr(full_chat, "pts", None)
+    return int(pts) if isinstance(pts, int) and pts > 0 else None
+
+
 async def _catch_up_peer(
     tg,
     conn: sqlite3.Connection,
@@ -171,10 +185,78 @@ async def _catch_up_peer(
         return {"peer_id": peer_id, "stored": 0, "error": "unresolvable"}
     except changes_engine.CHANNEL_LOST_ERRORS:
         return {"peer_id": peer_id, "stored": 0, "error": "channelUnavailable"}
+    limit = min(CATCHUP_LIMIT, message_budget)
+    is_channel = peer_id <= -1_000_000_000_000
+    seed_pts: int | None = None
+    stored_pts = (state or {}).get("channel_pts")
+    if is_channel and isinstance(stored_pts, int) and stored_pts > 0:
+        try:
+            input_ch = await tg.get_input_entity(entity)
+            diff = await changes_engine.poll_channel(
+                tg, input_ch, stored_pts, limit=limit
+            )
+        except FLOOD_ERRORS as exc:
+            seconds = int(exc.seconds)
+            with conn:
+                store_mod.upsert_sync_state(
+                    conn,
+                    peer_id,
+                    oldest_id=(state or {}).get("oldest_id"),
+                    newest_id=(state or {}).get("newest_id"),
+                    more=bool(state["more"]) if state else False,
+                    last_error=f"FLOOD_WAIT:{seconds}",
+                    touch_sync=True,
+                )
+            raise RateLimitError(
+                f"rate limited during archive sync catch-up of {chat!r}",
+                retry_after=seconds,
+            ) from exc
+        except changes_engine.CHANNEL_LOST_ERRORS:
+            with conn:
+                store_mod.upsert_sync_state(
+                    conn,
+                    peer_id,
+                    oldest_id=(state or {}).get("oldest_id"),
+                    newest_id=(state or {}).get("newest_id"),
+                    more=bool(state["more"]) if state else False,
+                    last_error="channelUnavailable",
+                    touch_sync=True,
+                )
+            return {"peer_id": peer_id, "stored": 0, "error": "channelUnavailable"}
+        except ValueError:
+            diff = None
+        if diff is not None:
+            if not diff["too_long"]:
+                applied = apply_events(conn, diff["events"])
+                kind = scope_mod.classify_entity(entity)
+                with conn:
+                    store_mod.upsert_sync_state(
+                        conn,
+                        peer_id,
+                        oldest_id=(state or {}).get("oldest_id"),
+                        newest_id=None,
+                        more=bool(state and state["more"]),
+                        last_error=None,
+                        touch_sync=True,
+                        kind=kind,
+                        title=scope_mod.entity_title(entity),
+                        username=getattr(entity, "username", None),
+                        chat_ref=chat,
+                        channel_pts=diff["pts"],
+                    )
+                return {
+                    "peer_id": peer_id,
+                    "stored": applied["inserted"] + applied["updated"],
+                    "edits": applied["edits"],
+                    "tombstones": applied["tombstones"],
+                    "more": not diff["final"],
+                    "via": "channel_difference",
+                }
+            seed_pts = diff["pts"]
+
     stored = 0
     ids: list[int] = []
     batch: list[dict[str, Any]] = []
-    limit = min(CATCHUP_LIMIT, message_budget)
     forward = min_id > 0
 
     def _flush() -> None:
@@ -230,6 +312,8 @@ async def _catch_up_peer(
                 touch_sync=True,
             )
         return {"peer_id": peer_id, "stored": stored, "error": "channelUnavailable"}
+    if is_channel and seed_pts is None:
+        seed_pts = await _fetch_channel_pts(tg, entity)
     kind = scope_mod.classify_entity(entity)
     more = bool(state and state["more"]) or (not forward and stored >= limit)
     with conn:
@@ -245,6 +329,7 @@ async def _catch_up_peer(
             title=scope_mod.entity_title(entity),
             username=getattr(entity, "username", None),
             chat_ref=chat,
+            channel_pts=seed_pts,
         )
     return {"peer_id": peer_id, "stored": stored, "more": forward and stored >= limit}
 

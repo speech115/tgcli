@@ -491,6 +491,7 @@ def test_in_scope_channel_push_writes_archive_without_sync(env, monkeypatch):
             title="News",
             username="news",
             chat_ref="@news",
+            channel_pts=1,
             touch_sync=True,
         )
         conn.commit()
@@ -514,9 +515,12 @@ def test_in_scope_channel_push_writes_archive_without_sync(env, monkeypatch):
                 (CHANNEL,),
             ).fetchone()
             assert row is not None and row["text"] == "channel push"
+            assert store_mod.get_sync_state(conn, CHANNEL)["channel_pts"] == 2
         finally:
             conn.close()
         time.sleep(0.2)
         assert syncs(env) == 1
+        push(client, types.UpdateNewChannelMessage(message=msg, pts=9, pts_count=1))
+        wait_for(lambda: syncs(env) == 2, "channel pts gap must trigger archive sync")
     finally:
         running.stop(monkeypatch)

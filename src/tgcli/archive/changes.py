@@ -17,10 +17,12 @@ from typing import Any
 from telethon import errors as telethon_errors, utils
 from telethon.tl import types
 from telethon.tl.functions.updates import (
+    GetChannelDifferenceRequest,
     GetDifferenceRequest,
     GetStateRequest,
 )
 from telethon.tl.types import (
+    ChannelMessagesFilterEmpty,
     MessageEmpty,
     UpdateChannelTooLong,
     UpdateDeleteChannelMessages,
@@ -31,6 +33,9 @@ from telethon.tl.types import (
     UpdateNewMessage,
 )
 from telethon.tl.types.updates import (
+    ChannelDifference,
+    ChannelDifferenceEmpty,
+    ChannelDifferenceTooLong,
     Difference,
     DifferenceEmpty,
     DifferenceSlice,
@@ -282,6 +287,69 @@ async def once(
         cursor,
         requests,
     )
+
+
+async def poll_channel(
+    tg,
+    input_channel,
+    channel_pts: int,
+    *,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """Read one ``updates.getChannelDifference`` page for a channel/supergroup.
+
+    Unlike ``messages.getHistory``, channel difference carries edits and
+    deletions alongside new messages. When Telegram answers
+    ``channelDifferenceTooLong``, ``too_long`` is True and ``pts`` holds the
+    dialog's current pts so the caller can fall back to history catch-up and
+    re-anchor its cursor.
+    """
+    request = GetChannelDifferenceRequest(
+        channel=input_channel,
+        filter=ChannelMessagesFilterEmpty(),
+        pts=channel_pts,
+        limit=limit,
+    )
+    result = await tg(request)
+    if isinstance(result, ChannelDifferenceEmpty):
+        return {
+            "events": [],
+            "pts": int(result.pts),
+            "final": True,
+            "too_long": False,
+        }
+    if isinstance(result, ChannelDifference):
+        skipped: dict[str, int] = {}
+        chats = getattr(result, "chats", None) or ()
+        events: list[dict[str, Any]] = [
+            _message_event("message_new", message, chats=chats)
+            for message in getattr(result, "new_messages", None) or ()
+        ]
+        for update in getattr(result, "other_updates", None) or ():
+            events.extend(
+                _map_update(update, chats=chats, skipped=skipped, private_deletes=False)
+            )
+        return {
+            "events": events,
+            "pts": int(result.pts),
+            "final": bool(getattr(result, "final", True)),
+            "too_long": False,
+        }
+    if isinstance(result, ChannelDifferenceTooLong):
+        dialog = getattr(result, "dialog", None)
+        pts = getattr(dialog, "pts", None)
+        return {
+            "events": [],
+            "pts": int(pts) if isinstance(pts, int) else None,
+            "final": False,
+            "too_long": True,
+        }
+    return {
+        "events": [],
+        "pts": channel_pts,
+        "final": True,
+        "too_long": False,
+    }
 
 
 async def init_changes(tg) -> ChangesCursor:
