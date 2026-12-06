@@ -199,3 +199,98 @@ def test_session_file_lock_release_grace_respects_max_runtime(
         pace.reset(None)
         fcntl.flock(keeper_handle, fcntl.LOCK_UN)
         keeper_handle.close()
+
+
+def test_listener_clone_edit_sync_serializes_with_held_mutation_safe(
+    isolated_state, monkeypatch
+):
+    from tgcli import loop as loop_mod
+
+    monkeypatch.delenv("TGCLI_READONLY", raising=False)
+    monkeypatch.delenv("TGCLI_NO_SEND", raising=False)
+    fake = ConnectingClient()
+    fake._request_retries = 5
+    fake.flood_sleep_threshold = 30
+    monkeypatch.setattr(session, "Client", lambda *a, **kw: fake)
+    monkeypatch.setattr(serve, "_cloned_peers_for", lambda uid: {})
+    account = Account(
+        alias="main", api_id=12345, api_hash="abcdef0123456789", session="main"
+    )
+
+    active = 0
+    max_active = 0
+    sync_entered = threading.Event()
+    send_entered = threading.Event()
+    release_send = threading.Event()
+
+    async def fake_sync_text(tg, source_ref, alias, *, pending_edits=None):
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        sync_entered.set()
+        assert tg._request_retries == 0
+        assert tg.flood_sleep_threshold == 0
+        await asyncio.sleep(0.05)
+        active -= 1
+        return {"edited": 1}
+
+    monkeypatch.setattr("tgcli.clone.sync.sync_text", fake_sync_text)
+
+    listener = serve.Listener("main", ["--account", "main"], clone_sync=True)
+    listener._tg = fake
+    listener.parser = cli.build_parser()
+    listener.cloned_peers = {-100123456: "@src"}
+    listener.synced = time.monotonic()
+    listener.synced_wall = time.time()
+    listener.clone_synced = time.monotonic()
+    listener.clone_synced_wall = time.time()
+    listener.clone_dirty = True
+    listener.clone_dirty_sources = {"@src"}
+    listener.clone_pending_edits = {"@src": [object()]}
+    listener.clone_last = time.monotonic() - (serve.CLONE_QUIET_SECONDS + 5.0)
+
+    ev_loop = asyncio.new_event_loop()
+    loop_thread = threading.Thread(target=ev_loop.run_forever, daemon=True)
+    loop_thread.start()
+    prev_loop = loop_mod._loop
+    loop_mod._loop = ev_loop
+    try:
+        hold_cm = session.hold(account)
+        loop_mod.run(hold_cm.__aenter__())
+        try:
+
+            async def send_like():
+                nonlocal active, max_active
+                async with session.client(account, mutation_safe=True) as tg:
+                    active += 1
+                    max_active = max(max_active, active)
+                    assert tg._request_retries == 0
+                    assert tg.flood_sleep_threshold == 0
+                    send_entered.set()
+                    while not release_send.is_set():
+                        await asyncio.sleep(0.01)
+                    assert tg._request_retries == 0
+                    assert tg.flood_sleep_threshold == 0
+                    active -= 1
+
+            send_future = asyncio.run_coroutine_threadsafe(send_like(), ev_loop)
+            assert send_entered.wait(timeout=2.0)
+
+            tick_thread = threading.Thread(target=listener.tick)
+            tick_thread.start()
+            time.sleep(0.08)
+            release_send.set()
+            send_future.result(timeout=3.0)
+            tick_thread.join(timeout=3.0)
+
+            assert sync_entered.is_set()
+            assert max_active == 1
+            assert fake._request_retries == 5
+            assert fake.flood_sleep_threshold == 30
+        finally:
+            loop_mod.run(hold_cm.__aexit__(None, None, None))
+    finally:
+        loop_mod._loop = prev_loop
+        ev_loop.call_soon_threadsafe(ev_loop.stop)
+        loop_thread.join(timeout=2.0)
+        ev_loop.close()

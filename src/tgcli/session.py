@@ -285,6 +285,39 @@ def lock_free(session_file: Path) -> bool:
     return session_file in _held or lock_held(session_file) is False
 
 
+def _mutation_lock_for(tg: Any) -> asyncio.Lock:
+    for path, held_tg in _held.items():
+        if held_tg is tg:
+            lock = _held_mutation_locks.get(path)
+            if lock is not None:
+                return lock
+    lock = vars(tg).get("_tgcli_mutation_lock")
+    if lock is None:
+        lock = asyncio.Lock()
+        tg._tgcli_mutation_lock = lock
+    return lock
+
+
+@asynccontextmanager
+async def mutation_safe_scope(tg: Any, *, lock: asyncio.Lock | None = None):
+    """Serialize mutation-safe retry suppression on a shared client."""
+    guard = lock if lock is not None else _mutation_lock_for(tg)
+    async with guard:
+        prev_retries = getattr(tg, "_request_retries", None)
+        prev_flood = getattr(tg, "flood_sleep_threshold", None)
+        if prev_retries is not None:
+            tg._request_retries = _NO_RESEND["request_retries"]
+        if prev_flood is not None:
+            tg.flood_sleep_threshold = _NO_RESEND["flood_sleep_threshold"]
+        try:
+            yield tg
+        finally:
+            if prev_retries is not None:
+                tg._request_retries = prev_retries
+            if prev_flood is not None:
+                tg.flood_sleep_threshold = prev_flood
+
+
 @asynccontextmanager
 async def _reuse(
     tg: TelegramClient,
@@ -306,14 +339,8 @@ async def _reuse(
     vars(tg).pop("_cached_me", None)
     call = vars(tg).get("_call")
     async with (
-        mutation_lock
-        if (mutation_safe and mutation_lock is not None)
-        else nullcontext()
+        mutation_safe_scope(tg, lock=mutation_lock) if mutation_safe else nullcontext()
     ):
-        retries, flood_sleep = tg._request_retries, tg.flood_sleep_threshold
-        if mutation_safe:
-            tg._request_retries = _NO_RESEND["request_retries"]
-            tg.flood_sleep_threshold = _NO_RESEND["flood_sleep_threshold"]
         try:
             yield tg
         except telethon_errors.UnauthorizedError as exc:
@@ -322,9 +349,6 @@ async def _reuse(
                 f"session {label!r} needs reauthentication; authorize it again"
             ) from exc
         finally:
-            if mutation_safe:
-                tg._request_retries = retries
-                tg.flood_sleep_threshold = flood_sleep
             if vars(tg).get("_call") is not call:
                 if call is None:
                     vars(tg).pop("_call", None)

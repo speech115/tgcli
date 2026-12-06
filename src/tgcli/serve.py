@@ -399,10 +399,11 @@ def keep(
                 listener.attach(tg, parser)
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
+                _write_shim_meta(config)
+                started = (time.time(), time.monotonic())
                 server.bind(str(path))
                 os.chmod(path, 0o600)
                 server.listen(16)
-                _write_shim_meta(config)
                 _keep_loop(
                     server,
                     parser,
@@ -410,6 +411,7 @@ def keep(
                     idle,
                     listener,
                     shutdown_event=shutdown_event,
+                    started=started,
                 )
             finally:
                 server.close()
@@ -426,10 +428,11 @@ def _keep_loop(
     listener: Listener | None = None,
     *,
     shutdown_event: threading.Event | None = None,
+    started: tuple[float, float] | None = None,
 ) -> None:
     mark = keep_mod.fingerprint()
     state_lock = threading.Lock()
-    wall, mono = time.time(), time.monotonic()
+    wall, mono = started if started is not None else (time.time(), time.monotonic())
     in_flight = 0
     stop_event = threading.Event()
     wake_r, wake_w = os.pipe()
@@ -889,31 +892,27 @@ class Listener:
                         from tgcli.clone import sync as clone_sync_mod
 
                         pace.reset(float(CLONE_SYNC_RUNTIME))
-                        prev_retries = getattr(self._tg, "_request_retries", None)
-                        prev_flood = getattr(self._tg, "flood_sleep_threshold", None)
-                        if prev_retries is not None:
-                            self._tg._request_retries = 0
-                        if prev_flood is not None:
-                            self._tg.flood_sleep_threshold = 0
-                        try:
-                            loop.run(
-                                clone_sync_mod.sync_text(
-                                    self._tg,
-                                    source_ref,
+
+                        async def _sync_edits(
+                            tg_client: Any = self._tg,
+                            ref: str = source_ref,
+                            edit_batch: list[Any] = edits,
+                        ) -> None:
+                            async with session.mutation_safe_scope(tg_client):
+                                await clone_sync_mod.sync_text(
+                                    tg_client,
+                                    ref,
                                     self.alias,
-                                    pending_edits=edits,
+                                    pending_edits=edit_batch,
                                 )
-                            )
+
+                        try:
+                            loop.run(_sync_edits())
                             continue
                         except Exception as exc:
                             output.note(
                                 f"listen: clone live edit sync {source_ref}: {exc}"
                             )
-                        finally:
-                            if prev_retries is not None:
-                                self._tg._request_retries = prev_retries
-                            if prev_flood is not None:
-                                self._tg.flood_sleep_threshold = prev_flood
                     result = invoke([*argv, "clone", "sync", source_ref], self.parser)
                     if result["exit_code"] != 0:
                         output.note(
