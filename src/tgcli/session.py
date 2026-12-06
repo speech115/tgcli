@@ -20,7 +20,15 @@ from tgcli.state_paths import create_private, ensure_state_dir, restrict_file, s
 if TYPE_CHECKING:
     from telethon import TelegramClient
 
-    from tgcli.client import Client
+Client: Any = None
+
+
+def _client_factory() -> Any:
+    if Client is not None:
+        return Client
+    from tgcli.client import Client as real_client
+
+    return real_client
 
 
 def _role_stem(account: Account, role: str) -> str:
@@ -209,13 +217,11 @@ def client_identity() -> tuple[str, str, str]:
     return "tgcli", platform.system(), __version__
 
 
-def build_client(path: Path, api_id: int, api_hash: str, **extra: Any) -> Client:
+def build_client(path: Path, api_id: int, api_hash: str, **extra: Any) -> Any:
     """The one TelegramClient constructor: every client, login included.
 
     `raise_last_call_error=True`: see TRANSIENT_ERRORS.
     """
-    from tgcli.client import Client
-
     device_model, system_version, app_version = client_identity()
     options: dict[str, Any] = {
         "flood_sleep_threshold": pace.FLOOD_SLEEP_THRESHOLD,
@@ -225,7 +231,7 @@ def build_client(path: Path, api_id: int, api_hash: str, **extra: Any) -> Client
         "app_version": app_version,
         **extra,
     }
-    return Client(str(path), api_id, api_hash, **options)
+    return _client_factory()(str(path), api_id, api_hash, **options)
 
 
 def _make_client(
