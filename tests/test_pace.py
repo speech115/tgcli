@@ -94,9 +94,9 @@ def _flood(seconds, premium=False):
     return kind(request=None, capture=seconds)
 
 
-async def test_call_does_not_sleep_past_the_max_runtime_cap():
+async def test_call_does_not_retry_short_floods():
+    """Short FloodWait retries live in Client._call, not in Pace.call."""
     time = Clock()
-    pace.reset(4)
     send = Sender(_flood(5))
 
     with pytest.raises(telethon_errors.FloodWaitError):

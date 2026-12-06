@@ -279,3 +279,55 @@ def test_persist_restricts_wal_and_shm_sidecars_before_close(tmp_path, monkeypat
 
     assert captured, "expected at least one sidecar to exist before connection close"
     assert all(mode == 0o600 for mode in captured.values()), captured
+
+
+def test_persist_skips_integrity_check_while_load_still_checks(tmp_path, monkeypatch):
+    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    s = _fresh()
+    state.save(s)
+
+    real_connect = statedb.connect
+    statements: list[str] = []
+
+    def tracing_connect(db_path: Path, **kwargs):
+        conn = real_connect(db_path, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(statedb, "connect", tracing_connect)
+    s.record_mapping(1, 10)
+    s.cursor = 1
+    state.save(s)
+
+    assert not any("integrity_check" in stmt.lower() for stmt in statements)
+
+    loaded = state.load(s.clone_id)
+    assert loaded is not None
+    assert loaded.dest_for(1) == 10
+
+
+def test_writing_context_reuses_one_connection_across_saves(tmp_path, monkeypatch):
+    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    s = _fresh()
+    state.save(s)
+
+    opens = 0
+    real_connect = statedb.connect
+
+    def counting_connect(db_path: Path, **kwargs):
+        nonlocal opens
+        opens += 1
+        return real_connect(db_path, **kwargs)
+
+    monkeypatch.setattr(statedb, "connect", counting_connect)
+    with state.writing(s.clone_id):
+        for i in range(1, 26):
+            s.record_mapping(i, i + 100)
+            s.cursor = i
+            state.save(s)
+
+    assert opens == 1
+    loaded = state.load(s.clone_id)
+    assert loaded is not None
+    assert len(loaded.id_map) == 25
+    assert loaded.dest_for(25) == 125

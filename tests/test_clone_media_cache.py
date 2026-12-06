@@ -246,3 +246,31 @@ def test_a_small_download_under_telethons_name_is_reused_after_a_failed_run(
     assert client.downloads == [client.downloads[0]]
     assert client.downloads[0].name == "src-2.jpg"
     assert state.load(clone_state.clone_id).dest_for(2) is not None
+
+
+def test_cached_album_items_skip_media_pace_wait(
+    config_env, monkeypatch, capsys, pace_clock
+):
+    clone_state = seed_clone()
+    cache = reupload.ensure_cache_dir(clone_state)
+    album_messages = []
+    for msg_id in range(2, 9):
+        payload = b"p" * 100
+        target = cache / f"src-{msg_id}"
+        target.write_bytes(payload)
+        reupload.complete_marker(target).touch()
+        msg = _photo_message(msg_id, size=len(payload))
+        msg.grouped_id = 777
+        album_messages.append(msg)
+
+    class NoDownloadReupload(CloneReuploadClient):
+        async def download_media(self, message, file=None):
+            raise AssertionError("cached media must not download")
+
+    client = NoDownloadReupload(album_messages, protected=True)
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "@source", "--json"]) == 0
+    capsys.readouterr()
+
+    assert pace_clock.sleeps == []

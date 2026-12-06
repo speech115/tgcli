@@ -99,15 +99,15 @@ def test_writes_past_the_first_five_are_spaced(tmp_path, monkeypatch, pace_clock
     assert pace_clock.sleeps == [3.0, 3.0]
 
 
-def test_a_script_write_hit_by_two_floods_exits_5(
+def test_a_script_write_hit_by_a_flood_exits_5_without_double_retry(
     tmp_path, monkeypatch, capsys, pace_clock
 ):
-    client, path = setup(tmp_path, monkeypatch, SEND, floods=[5, 6])
+    client, path = setup(tmp_path, monkeypatch, SEND, floods=[5])
 
     assert main(["--json", "run", "--write", path]) == 5
 
-    assert len(client.sent) == 2
-    assert json.loads(capsys.readouterr().err)["error"]["retry_after"] == 6
+    assert len(client.sent) == 1
+    assert json.loads(capsys.readouterr().err)["error"]["retry_after"] == 5
 
 
 def test_account_writes_are_denied_even_with_the_flag(tmp_path, monkeypatch):

@@ -8,9 +8,11 @@ behind it.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Generator, Iterable
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -136,12 +138,42 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
 }
 
 
-def connect(path: Path, *, create: bool = False) -> sqlite3.Connection:
+_writers: dict[Path, sqlite3.Connection | None] = {}
+
+
+@contextmanager
+def open_writer(db_path: Path) -> Generator[None]:
+    """Keep one WAL writer connection open for ``db_path`` across saves.
+
+    The connection opens lazily on the first :func:`persist` inside the block
+    and closes on exit, avoiding repeated open/pragma/close churn on every
+    cloned batch. Re-entrant blocks for the same path share the outer handle.
+    """
+    key = db_path.resolve()
+    if key in _writers:
+        yield
+        return
+    _writers[key] = None
+    try:
+        yield
+    finally:
+        conn = _writers.pop(key, None)
+        if conn is not None:
+            _restrict_sidecars(db_path)
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
+
+
+def connect(
+    path: Path, *, create: bool = False, verify_integrity: bool = True
+) -> sqlite3.Connection:
     """Open a clone DB with its pragmas and schema.
 
     Only a writer (``create``) lays the schema into a new or still-empty
     file. A reader refuses a file without it: the slot holds no state, and a
     schema written into it would make it look like a healthy database.
+    ``verify_integrity`` stays on for reads and probes; ``persist`` skips
+    repeating a full B-tree scan on every write.
     """
     ensure_parent_dir(path)
     created = not path.exists()
@@ -169,7 +201,8 @@ def connect(path: Path, *, create: bool = False) -> sqlite3.Connection:
             conn.commit()
         elif version != SCHEMA_VERSION:
             _migrate(conn, version, path)
-        _require_integrity(conn, path)
+        if verify_integrity:
+            _require_integrity(conn, path)
     except PolicyError:
         raise
     except sqlite3.Error as exc:
@@ -270,7 +303,15 @@ def persist(db_path: Path, meta: dict[str, Any], pending: Iterable[Pending]) -> 
     """
     columns = ", ".join(("id", *META_FIELDS))
     marks = ", ".join("?" for _ in range(len(META_FIELDS) + 1))
-    conn = connect(db_path, create=True)
+    key = db_path.resolve()
+    held = key in _writers
+    if held:
+        conn = _writers[key]
+        if conn is None:
+            conn = connect(db_path, create=True, verify_integrity=False)
+            _writers[key] = conn
+    else:
+        conn = connect(db_path, create=True, verify_integrity=False)
     try:
         with conn:
             conn.execute(
@@ -294,9 +335,11 @@ def persist(db_path: Path, meta: dict[str, Any], pending: Iterable[Pending]) -> 
                         "destination is not allowed"
                     ) from exc
     finally:
-        conn.close()
-    restrict_file(db_path)
-    _restrict_sidecars(db_path)
+        if not held:
+            conn.close()
+    if not held:
+        restrict_file(db_path)
+        _restrict_sidecars(db_path)
 
 
 def probe_path(db_path: Path) -> dict[str, Any]:
