@@ -1,5 +1,6 @@
 """`tg media download` over many messages, and `tg media manifest`."""
 
+import asyncio
 from pathlib import Path
 
 from telethon import errors as telethon_errors
@@ -17,6 +18,7 @@ from tgcli.messages import dialog_name, media_kind
 from tgcli.tg_errors import FLOOD_ERRORS
 
 BULK_DOWNLOAD_CAP = 100
+BULK_MEDIA_CONCURRENCY = 3
 
 
 def parse_message_ids(raw: str) -> list[int]:
@@ -72,15 +74,106 @@ async def download_media_bulk(
     output_dir = Path(output).expanduser() if output else Path.home() / "Downloads"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    items = []
-    failed = []
-    skipped = []
-    hard_error = None
+    items: list[dict] = []
+    failed: list[dict] = []
+    skipped: list[dict] = []
+    hard_error: BaseException | None = None
     between_files = pace.Pace(
         pace.MEDIA_INTERVAL_S,
         min_interval=pace.MEDIA_MIN_INTERVAL_S,
         max_interval=pace.MEDIA_MAX_INTERVAL_S,
     )
+
+    async def _run_one(source, target, out_path: Path):
+        await between_files.wait()
+        try:
+            result = await media.download_media(
+                tg,
+                source,
+                account_alias,
+                output=str(out_path),
+                progress=progress,
+                target=target,
+            )
+            return (
+                "ok",
+                {
+                    "message_id": source.message_id,
+                    "path": result["path"],
+                    "bytes": result["bytes"],
+                    "resumed": result["resumed"],
+                },
+                None,
+            )
+        except NotFoundError as exc:
+            return (
+                "not_found",
+                {"message_id": source.message_id, "error": str(exc)},
+                None,
+            )
+        except PolicyError as exc:
+            if str(exc).startswith("output path already exists: "):
+                return (
+                    "skipped",
+                    {"message_id": source.message_id, "reason": str(exc)},
+                    None,
+                )
+            return (
+                "hard",
+                {"message_id": source.message_id, "error": str(exc)},
+                exc,
+            )
+        except FLOOD_ERRORS as exc:
+            return (
+                "hard",
+                {"message_id": source.message_id, "error": str(exc)},
+                exc,
+            )
+        except telethon_errors.UnauthorizedError:
+            raise
+        except Exception as exc:
+            return (
+                "hard",
+                {"message_id": source.message_id, "error": str(exc)},
+                exc,
+            )
+
+    async def _flush_wave(wave: list[tuple]) -> bool:
+        nonlocal hard_error
+        if not wave:
+            return False
+        if len(wave) == 1:
+            outcomes = [await _run_one(*wave[0])]
+        else:
+            outcomes = [None] * len(wave)
+
+            async def _slot(idx: int, args: tuple) -> None:
+                outcomes[idx] = await _run_one(*args)
+
+            try:
+                async with asyncio.TaskGroup() as group:
+                    for idx, args in enumerate(wave):
+                        group.create_task(_slot(idx, args))
+            except ExceptionGroup as eg:
+                raise eg.exceptions[0] from eg
+        wave.clear()
+        for outcome in outcomes:
+            if outcome is None:
+                continue
+            status, payload, exc = outcome
+            if status == "ok":
+                items.append(payload)
+            elif status == "skipped":
+                skipped.append(payload)
+            elif status == "not_found":
+                failed.append(payload)
+            else:
+                failed.append(payload)
+                if hard_error is None:
+                    hard_error = exc
+        return hard_error is not None
+
+    wave: list[tuple] = []
     async for source, target, resolve_error in _iter_bulk_candidates(
         tg,
         entity,
@@ -90,8 +183,9 @@ async def download_media_bulk(
         kind=kind,
         since=since,
     ):
-        if len(items) >= effective_limit:
-            break
+        if len(items) + len(wave) >= effective_limit:
+            if await _flush_wave(wave) or len(items) >= effective_limit:
+                break
         if resolve_error is not None:
             failed.append(
                 {"message_id": source.message_id, "error": str(resolve_error)}
@@ -106,47 +200,21 @@ async def download_media_bulk(
             continue
         unprefixed = media.safe_filename(target.filename, fallback_id)
         name = f"{fallback_id}-{unprefixed}"
+        out_path = output_dir / name
         media._adopt_checkpoint(
             source,
             [output_dir / unprefixed, output_dir / f"media-{fallback_id}.bin"],
-            output_dir / name,
+            out_path,
         )
-        try:
-            await between_files.wait()
-            result = await media.download_media(
-                tg,
-                source,
-                account_alias,
-                output=str(output_dir / name),
-                progress=progress,
-            )
-            items.append(
-                {
-                    "message_id": source.message_id,
-                    "path": result["path"],
-                    "bytes": result["bytes"],
-                    "resumed": result["resumed"],
-                }
-            )
-        except NotFoundError as exc:
-            failed.append({"message_id": source.message_id, "error": str(exc)})
-        except PolicyError as exc:
-            if str(exc).startswith("output path already exists: "):
-                skipped.append({"message_id": source.message_id, "reason": str(exc)})
-                continue
-            hard_error = exc
-            failed.append({"message_id": source.message_id, "error": str(exc)})
-            break
-        except FLOOD_ERRORS as exc:
-            hard_error = exc
-            failed.append({"message_id": source.message_id, "error": str(exc)})
-            break
-        except telethon_errors.UnauthorizedError:
-            raise
-        except Exception as exc:
-            hard_error = exc
-            failed.append({"message_id": source.message_id, "error": str(exc)})
-            break
+        wave.append((source, target, out_path))
+        if (
+            len(wave) >= BULK_MEDIA_CONCURRENCY
+            or len(items) + len(wave) >= effective_limit
+        ):
+            if await _flush_wave(wave):
+                break
+    if hard_error is None and wave:
+        await _flush_wave(wave)
 
     data = {
         "dialog": {"id": entity.id, "name": dialog_name(entity, chat)},
@@ -191,33 +259,41 @@ async def _iter_bulk_candidates(
     the caller can record an additive ``failed`` row and continue the batch.
     """
     if message_ids is not None:
+        fetched = await tg.get_messages(entity, ids=list(message_ids))
+        by_id = {
+            msg.id: msg
+            for msg in (fetched or ())
+            if msg is not None and hasattr(msg, "id")
+        }
         for message_id in message_ids:
             source = media.MediaSource(
                 chat=chat, message_id=message_id, private_channel_id=None
             )
-            try:
-                if kind is not None or since is not None:
-                    message = await tg.get_messages(entity, ids=message_id)
-                    if message is None:
-                        raise NotFoundError(f"message not found: {message_id}")
-                    if kind is not None and media_kind(message) != kind:
-                        continue
-                    if (
-                        since is not None
-                        and message.date is not None
-                        and message.date < since
-                    ):
-                        continue
-                    target = media._DownloadTarget(
-                        media=message.media,
-                        filename=media._message_filename(message, message_id),
-                        size=media._message_size(message),
-                    )
-                else:
-                    _, target = await media.resolve_message(tg, source, account_alias)
-            except NotFoundError as exc:
-                yield source, None, exc
+            message = by_id.get(message_id)
+            if message is None:
+                msg = (
+                    f"message not found: {message_id}"
+                    if (kind is not None or since is not None)
+                    else f"downloadable media not found: {message_id}"
+                )
+                yield source, None, NotFoundError(msg)
                 continue
+            if kind is not None and media_kind(message) != kind:
+                continue
+            if since is not None and message.date is not None and message.date < since:
+                continue
+            if not getattr(message, "media", None):
+                yield (
+                    source,
+                    None,
+                    NotFoundError(f"downloadable media not found: {message_id}"),
+                )
+                continue
+            target = media._DownloadTarget(
+                media=message.media,
+                filename=media._message_filename(message, message_id),
+                size=media._message_size(message),
+            )
             yield source, target, None
         return
 

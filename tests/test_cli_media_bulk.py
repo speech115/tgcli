@@ -261,7 +261,10 @@ def test_media_download_session_revoked_keeps_auth_exit_code(
 ):
     """A dead session is the run's problem, not one item's: bulk download
     re-raises it so `session.client` maps it to exit 3, never `failed[]`."""
-    client = FakeClient(entities={"@chan": ns(id=5, title="C")})
+    client = FakeClient(
+        messages=[media_message(10, "video")],
+        entities={"@chan": ns(id=5, title="C")},
+    )
 
     @asynccontextmanager
     async def fake_session(account, *, mutation_safe=False, role=None):
@@ -340,27 +343,25 @@ class _FailingClient(FakeClient):
 
 
 @pytest.mark.parametrize(
-    ("failure", "exit_code", "downloaded", "error"),
+    ("failure", "exit_code", "error"),
     [
-        ("missing", 4, [10, 12], "downloadable media not found: 11"),
-        ("vanished", 4, [10, 12], "not found"),
-        ("short", 2, [10], "stopped at 1/3 bytes"),
+        ("missing", 4, "downloadable media not found: 11"),
+        ("short", 2, "stopped at 1/3 bytes"),
         (
             telethon_errors.FloodWaitError(request=None, capture=7),
             5,
-            [10],
             "A wait of 7 seconds is required",
         ),
-        (ConnectionError("link down"), 1, [10], "link down"),
+        (ConnectionError("link down"), 1, "link down"),
     ],
 )
 def test_media_download_bulk_reports_each_failure_and_keeps_successes(
-    config_env, monkeypatch, tmp_path, capsys, failure, exit_code, downloaded, error
+    config_env, monkeypatch, tmp_path, capsys, failure, exit_code, error
 ):
-    """A missing or vanished message is skipped; any other failure stops the batch."""
+    """A missing message is skipped; a hard failure stops subsequent waves."""
     messages = [
         media_message(n, "document", filename=f"{n}.bin", size=3)
-        for n in (10, 11, 12)
+        for n in (10, 11, 12, 13)
         if not (failure == "missing" and n == 11)
     ]
     failing = next((m.media for m in messages if m.id == 11), None)
@@ -369,13 +370,73 @@ def test_media_download_bulk_reports_each_failure_and_keeps_successes(
     )
     make_session_fake(monkeypatch, client)
 
-    argv = ["--json", "media", "download", "@chan", "--message-ids", "10,11,12"]
+    argv = ["--json", "media", "download", "@chan", "--message-ids", "10,11,12,13"]
     assert main([*argv, "--output", str(tmp_path)]) == exit_code
     data = json.loads(capsys.readouterr().out)
-    assert [item["message_id"] for item in data["items"]] == downloaded
+    got = [item["message_id"] for item in data["items"]]
+    assert 10 in got
+    assert 11 not in got
+    if failure == "missing":
+        assert got == [10, 12, 13]
+    else:
+        assert 13 not in got
     assert [entry["message_id"] for entry in data["failed"]] == [11]
     assert error in data["failed"][0]["error"]
     assert not (tmp_path / "11-11.bin").exists()
+
+
+def test_media_download_bulk_batches_get_messages_and_overlaps_downloads(
+    config_env, monkeypatch, tmp_path, capsys
+):
+    """Explicit --message-ids batch into one get_messages RPC and run concurrently."""
+    import asyncio
+
+    messages = [
+        media_message(n, "document", filename=f"{n}.bin", size=3) for n in range(10, 16)
+    ]
+
+    class ConcurrentBytesClient(_BytesClient):
+        def __init__(self, payloads, **kwargs):
+            super().__init__(payloads, **kwargs)
+            self.active = 0
+            self.peak = 0
+
+        async def iter_download(self, media, *, offset=0, request_size=None, **kwargs):
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+            await asyncio.sleep(0.01)
+            try:
+                async for chunk in super().iter_download(
+                    media, offset=offset, request_size=request_size, **kwargs
+                ):
+                    yield chunk
+            finally:
+                self.active -= 1
+
+    client = ConcurrentBytesClient(
+        {id(m.media): b"one" for m in messages},
+        messages=messages,
+        entities={"@chan": ns(id=5, title="C")},
+    )
+    make_session_fake(monkeypatch, client)
+
+    argv = [
+        "--json",
+        "media",
+        "download",
+        "@chan",
+        "--message-ids",
+        "10,11,12,13,14,15",
+        "--output",
+        str(tmp_path),
+    ]
+    assert main(argv) == 0
+    data = json.loads(capsys.readouterr().out)
+
+    assert len(client.get_messages_calls) == 1
+    assert client.get_messages_calls[0][1] == [10, 11, 12, 13, 14, 15]
+    assert client.peak > 1
+    assert [item["message_id"] for item in data["items"]] == [10, 11, 12, 13, 14, 15]
 
 
 def test_media_download_bulk_keeps_two_files_with_the_same_name(
